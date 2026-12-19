@@ -1,0 +1,32 @@
+.sheets { width:100%; min-width:0; }
+.sheets .sheet-empty {
+  background:#fff; color:#878a9f; border-radius:5px; font-size:14px;
+  aspect-ratio:210 / 297; display:grid; place-items:center; text-align:center;
+}
+.sheets .sheet-page {
+  width:100%; padding:0; margin:0; break-inside:avoid; background:white;
+  box-shadow:0 2px 8px #282b4412,0 0 0 1px #2226470c;
+}
+.sheets .sheet-page + .sheet-page { margin-top:20px; }
+.sheets .sheet-paper {
+  display:block; width:100%; height:auto; max-width:none;
+  font-family:"PingFang SC","Microsoft YaHei",sans-serif;
+  letter-spacing:normal; font-variant-numeric:tabular-nums;
+}
+.sheets .sheet-figure > svg {
+  display:block; width:100% !important; height:100% !important;
+  max-height:none !important; max-width:none !important;
+}
+#prints { display:none; }
+@page { size:A4 portrait; margin:0; }
+@media print {
+  html:has(#prints:not(:empty)),body:has(#prints:not(:empty)) {
+    width:auto!important; min-width:0!important; height:auto!important;
+    display:block!important; margin:0!important; padding:0!important;
+    background:#fff!important; overflow:visible!important;
+  }
+  body:has(#prints:not(:empty)) > :is(#app,#layer,#toast) { display:none!important; }
+  #prints:not(:empty) { display:block; width:209.8mm; margin:0 auto; }
+  #prints .sheet-page { box-shadow:none; margin:0; break-after:page; }
+  #prints .sheet-page:last-child { break-after:auto; }
+}

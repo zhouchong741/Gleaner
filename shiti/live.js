@@ -1,0 +1,799 @@
+
+// One origin per running desktop service. The fragment is removed before displaying the page.
+const localToken=location.hash.substring(1)||sessionStorage.getItem('service')
+if(location.hash){sessionStorage.setItem('service',localToken);history.replaceState(null,'',location.pathname)}
+const apiRoot='/'+encodeURIComponent(localToken||'invalid')+'/'
+const fileURL=(p,name)=>apiRoot+'file/'+p.id+'/'+name+'?v='+(name==='aligned.png'||name==='pdf.png'?p.teacher?.version:p.body||p.angle)
+async function request(path,params,file){
+ const options={cache:'no-store'}
+ if(params){
+  options.method='POST'
+  options.headers={'X-Shiti':'1','Content-Type':file?'application/octet-stream':'application/json'}
+  if(file)path+='?options='+encodeURIComponent(JSON.stringify(params))
+  options.body=file||JSON.stringify(params)
+ }
+ let res
+ try{res=await fetch(apiRoot+path,options)}catch{
+  throw Object.assign(Error('无法连接本机拾题服务，请重新打开拾题。'),{disconnected:true})
+ }
+ if(res.ok&&res.headers.get('Content-Type')==='application/pdf')return res.blob()
+ const value=await res.json()
+ if(!res.ok)throw Error(value.error||'请求无法完成。')
+ return value
+}
+let catalog=[],current=null,rev=0,data,uid=0,busy=false,scanForm,scanPage
+let saving=null,dirty=false,saveTimer=null
+const paperCount=()=>new Set(catalog.map(p=>p.group)).size
+const pageName=p=>p.title+' · 第 '+p.part+' 页'
+const findPage=id=>catalog.find(p=>p.id===id)
+const ready=()=>examGroups().flat().filter(p=>p.questions)
+const pageFor=b=>findPage(b.pid)||current
+const get=k=>data.boxes.find(b=>b.key===k)
+const checked=()=>data.boxes
+const state=p=>data.pages[p.id]
+const draft=p=>state(p).draft??state(p).boxes
+const pending=()=>ready().flatMap(p=>draft(p).filter(b=>!b.ok))
+const hasDraft=()=>ready().some(p=>state(p).draft!=null)
+const code=b=>b.pid+'/'+(b.id&&!data.boxes.some(o=>o.pid===b.pid&&o.id===b.id&&o.localKey<b.localKey)?b.id:'custom-'+[b.localKey,b.x,b.y,b.w,b.h].join('/'))
+const findQ=(id,pid)=>(findPage(pid)||current)?.questions?.find(q=>q.id===id)
+// A linked page defaults to its original, including attachments from older libraries.
+// A manual AI choice applies only to that particular version of the attachment.
+const selectedTeacher=p=>!!p.teacher&&state(p)?.aiVersion!==p.teacher.version
+function meta(b){
+ const p=pageFor(b),q=findQ(b.id,p.id)
+ const fix=data.corrections[p.id+':'+b.id]
+ const f=q||{title:b.poly?'自由选区':'矩形选区',topic:'人工圈选'}
+ return {...f,answer:fix?.answer??q?.answer??'',explain:fix?.explain??q?.explain??'',
+  keywords:(q?.keywords||'')+' '+(fix?.lines?.join(' ')||''),instruction:q?.instruction||'请完成下列题目。'}
+}
+function initialPage(p){
+ const draft=p.questions.filter(q=>q.status!=='none').map(({id,x,y,w,h,status},i)=>({id,x,y,w,h,key:i+1,kind:status==='cross'?'ai':'uncertain',ok:false}))
+ return {boxes:[],draft,teacher:null}
+}
+function loadLibrary(payload){
+ catalog=payload.library
+ rev=payload.rev
+ data={name:'同学',space:0,answers:false,showNumber:false,days:2,notes:{},corrections:{},pages:{},...payload.data}
+ // Old archives always stored the previous default (60), even when untouched.
+ // A deliberate setting in this version must survive subsequent library reloads.
+ if(!data.spaceChosen&&data.space===60)data.space=0
+ for(const p of ready()){
+  if(!state(p)||state(p).preparing)data.pages[p.id]={...initialPage(p),teacher:state(p)?.teacher||null,aiVersion:state(p)?.aiVersion}
+  p.questions.forEach(q=>q.pid=p.id)
+ }
+ Object.defineProperty(data,'boxes',{get(){return ready().flatMap(p=>state(p).boxes.map(b=>({...b,pid:p.id,localKey:b.key,key:p.id+'.'+b.key})))}})
+ current=findPage(current?.id)||ready().find(p=>state(p).draft)||catalog[0]||null
+ mountArt()
+}
+function mountArt(){
+ const mk=(id,href,h)=>`<g id="${id}"><image width="900" height="${h}" href="${href}"/></g>`
+ $('#defs').innerHTML=`<defs id="art">${ready().map(p=>p.blank.replace('id="blankSheet"',`id="blankSheet${p.id}"`)+
+  mk('markedSheet'+p.id,fileURL(p,'preview.jpg'),p.height)+
+  (p.teacher?mk('teacherSheet'+p.id,fileURL(p,'aligned.png'),p.height):'')).join('')}</defs>`
+ for(const p of ready()){
+  const blank=$('#blankSheet'+p.id)
+  p.original=blank.cloneNode(true)
+  const clean=blank.cloneNode(true)
+  clean.id='unnumbered'+p.id
+  clean.querySelectorAll('.origNum').forEach(e=>e.remove())
+  $('#art').append(clean)
+ }
+ applyCorrections(document)
+}
+function defaults(id){
+ const q=findQ(id)
+ return {lines:fields(current.original,id).map(n=>n.textContent),answer:q.answer,explain:q.explain}
+}
+function applyCorrections(doc){
+ for(const p of doc===document?ready():[current]){
+  const sheets=doc===document?[$('#blankSheet'+p.id),$('#unnumbered'+p.id)]:[doc.querySelector('#blankSheet')]
+  p.questions.forEach(({id},i)=>{
+   const fix=data.corrections[p.id+':'+id]
+   if(fix)for(const sheet of sheets){
+    const svg=sheet?.querySelectorAll(':scope > svg')[i]
+    if(!svg)continue
+    Array.from(svg.querySelectorAll('text')).filter(t=>!t.closest('.origNum')).forEach((n,j)=>n.textContent=fix.lines[j]??n.textContent)
+   }
+  })
+ }
+}
+function crop(b,clean=false,hide=false,target=null){
+ const p=pageFor(b)
+ if(clean&&!target&&!b.printLayer&&selectedTeacher(p)){
+  const match=autoItem(autoReport(p),asLocal(b))
+  if(match?.matched)b=match
+ }
+ const id='clip'+ ++uid
+ const shape=b.poly?`<polygon points="${b.poly.map(([u,v])=>[b.x+b.w*u,b.y+b.h*v].join(',')).join(' ')}"/>`:`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}"/>`
+ const layer=target||(clean&&b.printLayer)||(!clean?'markedSheet':selectedTeacher(p)?'teacherSheet':hide?'unnumbered':'blankSheet')+p.id
+ return `<svg aria-hidden="true" class="sheet-img" viewBox="${[b.x,b.y,b.w,b.h].join(' ')}"><defs><clipPath id="${id}">${shape}</clipPath></defs><use href="#${layer}" clip-path="url(#${id})"/></svg>`
+}
+function entire(p,clean=false){return crop({pid:p.id,x:0,y:0,w:900,h:p.height},clean)}
+function showError(err){
+ const retry=err.checkProgress&&savedTask()
+ modal(retry?'暂时无法获取进度':'暂时无法完成',`<p>${esc(err.message||String(err))}</p>`,
+  retry?btn('close','关闭')+btn('checkProgress','重新查看进度','','primary'):btn('close','知道了','','primary'),'small task-error')
+}
+function save(){
+ dirty=true
+ clearTimeout(saveTimer)
+ saveTimer=setTimeout(()=>flush().catch(showError),140)
+}
+async function flush(){
+ clearTimeout(saveTimer)
+ while(dirty||saving){
+  if(saving){await saving;continue}
+  dirty=false
+  // A failed write must stay pending. A subsequent scan or quit can retry it
+  // with the same revision, without overwriting another window's edits.
+  saving=request('save',{rev,data}).then(s=>{rev=s.rev}).catch(e=>{dirty=true;throw e}).finally(()=>{saving=null})
+  await saving
+ }
+}
+window.addEventListener('beforeunload',e=>{
+ if(dirty||saving){e.preventDefault();e.returnValue=''}
+})
+function openEditor(id,first=false){
+ const page=findPage(id)||ready()[0]||catalog[0]
+ if(!page)return go('scan')
+ current=page
+ if(!page.questions)return resumePage(page)
+ const next=first&&draft(page).find(b=>!b.ok)
+ go('spark',next?{...next,revealOnly:!!page.teacher}:null)
+}
+async function mountEditor(frame,id){
+ let r
+ try{r=await request('editor/'+id)}
+ catch(error){if(frame.isConnected&&current?.id===id)throw error;return}
+ if(!frame.isConnected||current?.id!==id)return
+ frame.srcdoc=r.html
+ // A previous retry may have succeeded and cached its result on this Mac.
+ const page=current
+ if(page.teacher&&(page.hasMatchFailure||failedMatch(page))){
+  try{await prepareSources([page])}
+  catch{ /* The retry action checks the local cache again before approval. */ }
+  if(frame.isConnected&&page===current)refreshProofRetry(page)
+ }
+}
+function paperStart(){
+ return {nextReview:examReview(examPages(current)).some(q=>q.id!==current.id),hasSavedBoxes:!!state(current).boxes.length,
+  boxes:clone(draft(current)),title:pageName(current),focus:focus?.id??null,focusKey:focus?.localKey??focus?.key??null,
+  revealOnly:!!focus?.revealOnly,blank,teacher:selectedTeacher(current),compare:compareRequested(current),
+  checkAlignment:current.teacher?.reliable===false}
+}
+function paperSource(useTeacher){
+ if(!current?.teacher)return
+ const st=state(current)
+ st.teacher=useTeacher?current.teacher.version:null
+ if(useTeacher)delete st.aiVersion
+ else st.aiVersion=current.teacher.version
+ for(const b of draft(current))printChoices.set(printIdentity(current,b),useTeacher?'original':'ai')
+ refreshProofActions()
+ save()
+}
+function paperDraft(bs){
+ const st=state(current)
+ st.draft=JSON.stringify(bs)===JSON.stringify(st.boxes)?null:clone(bs)
+ save();nav();refreshProofActions()
+}
+async function paperCommit(bs,partial=false){
+ if(busy||route!=='spark')return
+ const p=current,st=state(p),frame=$('#editor')
+ const accepted=partial?bs.filter(b=>b.ok):bs
+ const before={boxes:st.boxes,draft:st.draft}
+ busy=true
+ frame.inert=true
+ try{
+  if(partial||st.draft!=null||JSON.stringify(accepted)!==JSON.stringify(st.boxes)){
+   Object.assign(st,{boxes:clone(accepted),draft:partial?clone(bs):null})
+   save()
+  }
+  await flush()
+ }catch(e){
+  Object.assign(st,before)
+  return showError(e)
+ }finally{
+  frame.inert=false
+  busy=false
+ }
+ if(route!=='spark'||current!==p||!frame.isConnected)return
+ quiz=study=null
+ const pages=examPages(p)
+ const rest=examReview(pages).filter(q=>q!==p)
+ const next=rest.find(q=>q.part>p.part)||rest[0]
+ if(next&&!partial)openEditor(next.id,true)
+ else if(partial)go('papers')
+ else{
+  // Keep the current zoom and selection. Only the top actions open output.
+  nav()
+  refreshProofActions()
+ }
+ toast(accepted.length?`本页 ${accepted.length} 道已收录到错题本，共 ${data.boxes.length} 道`:'本页校对完成，无错题')
+ return !partial&&!next
+}
+function singlePaperBadges(p){
+ const n=p.questions?draft(p).filter(b=>!b.ok).length:0
+ const todo=!p.questions||state(p).draft!=null
+ const badge=!p.questions?(p.body?'待识别':'待裁切'):n?n+' 道待确认':todo?'待校对':'已校对'
+ return tag(badge,todo?'orange':'green')
+}
+function recentPaperActions(pages){
+ const again=btn('again:'+pages[0].id,'续扫一页','plus')
+ const compare=matchButton(pages)
+ return compare?moreActions(again+compare):again
+}
+function paperCard(p=catalog[0]){
+ if(!p)return empty('还没有试卷。先扫描或导入一页试卷。','go:scan','扫描试卷')
+ const pages=examPages(p)
+ if(pages.length>1){
+  const first=pages[0],waiting=examPending(pages).length
+  return `<article class="paper-card">
+   <button class="paper-cover" data-do="openPage:${first.id}" title="打开第 ${first.part} 页">${examThumb(first)}</button>
+   <div class="paper-meta"><div class="row tags">${tag(first.subject,'purple')}${waiting?tag(waiting+' 页待识别','orange'):tag(examReview(pages).length?'待校对':'已校对','green')}</div>
+   <h3>${esc(first.title)}</h3><p>${first.date.replaceAll('-','.')} · 共 ${pages.length} 页 · 已收录 ${examCount(pages)} 道</p>
+   <div class="row paper-btns">${!waiting&&!examReview(pages).length&&examCount(pages)?
+     btn('previewExam:'+first.id,'预览练习卷','printer','soft'):waiting?btn('exam:'+first.id,'处理整卷','papers','soft'):
+     btn('openPage:'+(examReview(pages)[0]||first).id,'校对错题','pencil','soft')}
+     ${recentPaperActions(pages)}</div></div></article>`
+ }
+ const processed=!!p.questions
+ const st=state(p)
+ const todo=!processed||st.draft!=null
+ const image=p.body?'preview.jpg':'original.jpg'
+ return `<article data-exam="${p.id}" class="paper-card">
+ <button class="paper-cover" data-do="openPage:${p.id}" title="打开第 ${p.part} 页"><img alt="卷面" src="${fileURL(p,image)}" loading="lazy"></button>
+ <div class="paper-meta"><div class="row tags">${tag(p.subject,'purple')}${singlePaperBadges(p)}</div>
+ <h3>${esc(p.title)}</h3><p>${p.date.replaceAll('-','.')}<span class="sep">·</span>${p.size==='A4'?'A4':'A3 对折'} 第 ${p.part} 页</p>
+ <div class="row paper-btns">${
+    (!todo&&st.boxes.length?btn('previewExam:'+p.id,'预览练习卷','printer','soft'):btn('correct:'+p.id,processed?'继续校对':'继续处理',processed?'pencil':'scan','soft'))+
+    recentPaperActions(pages)}</div></div>
+ </article>`
+}
+function askRemovePaper(id){
+ const page=findPage(id)
+ if(!page||route!=='papers')return
+ const pages=catalog.filter(p=>p.group===page.group)
+ const count=pages.reduce((sum,p)=>sum+(state(p)?.boxes?.length||0),0)
+ const pendingCount=pages.reduce((sum,p)=>sum+(state(p)?.draft?.filter(b=>!b.ok).length||0),0)
+ modal('确认删除整份试卷？',`<div class="trash-summary">
+ <span class="tile">${icon('trash',22)}</span><div><h4>${esc(page.title)}</h4>
+ <small>${esc(page.subject)} · ${esc(page.date)} · 共 ${pages.length} 页</small></div></div>
+ <p>将移走这份试卷的<b>全部 ${pages.length} 页</b>、<b>${count} 道已收录错题</b>${pendingCount?'、'+pendingCount+' 道待核对题目':''}，以及关联的笔记、收藏和复习记录。</p>
+ <p class="helper">扫描件和附件副本会一起移入废纸篓。原始图片、原版 PDF 和已导出的练习卷不受影响。</p>`,
+ btn('close','取消','','','id="keepPaper"')+btn('confirmRemovePaper:'+id,'确认删除','trash','trash-confirm','id="confirmRemovePaper"'),'small trash-dialog')
+ $('#keepPaper').focus({preventScroll:true})
+}
+async function removePaper(id){
+ const p=findPage(id),confirm=$('#confirmRemovePaper')
+ if(busy||route!=='papers'||!p||confirm?.dataset.do!=='confirmRemovePaper:'+id)return
+ const ids=catalog.filter(other=>other.group===p.group).map(other=>other.id)
+ const query=$('#paperSearch')?.value||''
+ busy=true
+ confirm.disabled=true
+ try{
+  await flush()
+  if(!confirm.isConnected)return
+  closeDialog()
+  progress('正在将整份试卷移入废纸篓…')
+  const result=await request('deletePaper',{id,ids,confirm:p.group,rev})
+  loadLibrary(await request('library'))
+  if(scanForm?.group===p.group||scanPage?.group===p.group)newScan()
+  if(quiz)quiz.keys=quiz.keys.filter(k=>get(k))
+  study=null;dialogKey=null;compareChoices.delete(p.group)
+  go('papers')
+  if(query&&catalog.length){
+   $('#paperSearch').value=query
+   $('#papersList').innerHTML=paperList(query)
+  }
+  toast(result.destination==='system'?'整份试卷已移入 Mac 废纸篓':'已移入拾题资料目录中的「废纸篓」')
+ }finally{
+  finishProgress()
+  busy=false
+ }
+}
+function paperList(q=''){
+ syncExamExpansion()
+ return examGroups().filter(pages=>pages.some(p=>match([pageName(p),p.subject,p.date,p.date.replaceAll('-','.'),p.source].join(' '),q))).map(examCard).join('')||empty(catalog.length?'暂无匹配的试卷':'还没有试卷','go:scan','扫描试卷')
+}
+function papers(){
+ if(inExam()){
+  const pages=examPages(findPage(focus.page))
+  if(pages.length)return examWorkspace(pages)
+ }
+ return `${lead('我的试卷',`共 ${paperCount()} 份试卷，${catalog.length} 页。点卷名展开或收起，点缩略图直接处理该页。`,btn('go:scan','扫描试卷','plus','primary'))}
+ <section class="panel">${searchbar('paperSearch','搜索试卷名、学科或日期')}<div id="papersList" class="block">${paperList()}</div></section>`
+}
+function showPaper(kind){
+ const p=current,isClean=kind==='clean'
+ modal(esc(pageName(p)),`<div class="splitrow"><small>${p.subject} · ${p.size} · ${p.date}</small>${p.questions?tabs(['批改卷','空白卷'],isClean?'空白卷':'批改卷','paperView'):''}</div>
+ <div class="full-sheet">${p.questions?entire(p,isClean):`<img src="${fileURL(p,p.body?'preview.jpg':'original.jpg')}" alt="本机扫描预览">`}</div>`,
+ btn('close','返回')+btn(isClean?'editorBlank':'correct:'+p.id,p.questions?'校对错题':'继续处理',p.questions?'pencil':'scan','primary'),'large')
+}
+
+
+function storageLocation(){
+ if(!nativeKeychain)return ''
+ return `<div class="notice storage-location">${icon('folder')}<span data-storage-path>${esc(storagePath||'正在读取资料位置…')}</span></div>`
+}
+function storageSettings(){
+ modal('资料存储位置',`<h4>当前目录</h4>${storageLocation()}
+ <div class="settings-row"><span>在 Finder 中查看</span>${btn('storageReveal','打开目录','folder','link')}</div>
+ <div class="settings-row"><span>复制当前资料到新位置</span>${btn('storageCopy','复制并切换','','link')}</div>
+ <div class="settings-row"><span>打开已有的拾题目录</span>${btn('storageSwitch','切换资料库','','link')}</div>
+ <p class="helper">复制时会在所选位置新建 data 文件夹，保留原目录。切换后，两份资料各自独立。请确认备份包含新位置。</p>`,btn('close','完成','','primary'),'small')
+}
+function about(){
+ modal('拾题 · 本机运行',`<p>试卷、错题本和复习记录保存在这台 Mac 上。确认识别后，拾题将扫描正文和学科发送给 DeepSeek。已关联原版的页面会自动逐题匹配，另发送原版正文图、已识别的题面文字和选框位置。识别与匹配均按用量计费。${nativeKeychain?'可在「系统设置」管理钥匙串中的 API Key，也可以在识别时临时输入。':'密钥在系统输入框中临时使用。'}</p>
+ ${storageLocation()}
+ <p class="block">关闭窗口后点程序坞的「拾题」图标即可回来。按 ⌘Q 保存并退出。</p>`,btn('quit','退出拾题')+btn('close','知道了','','primary'),'small')
+}
+// Discovery is independent of paper edits. Never switch away from a saved
+// endpoint just because the same model appeared on a different transport.
+let scannerList=null,scannerSearch=null,scannerError='',scannerLastSearch=0
+let scannerTest=null,scannerResult=null
+const connectionName=d=>({usb:'USB',network:'局域网',local:'本机'})[d.transport]
+function selectedScanner(){
+ if(!scannerList)return null
+ if(data.scanner)return scannerList.find(d=>d.id===data.scanner.id)||null
+ if(scannerList.length===1)return scannerList[0]
+ const legacy=scannerList.filter(d=>d.transport==='usb'&&/epson.*L426/i.test(d.name))
+ return legacy.length===1?legacy[0]:null
+}
+function scannerLabel(){
+ const selected=selectedScanner(),d=selected||data.scanner
+ if(scannerSearch)return {name:d?.name||'扫描设备',note:'正在搜索…'}
+ if(scannerError)return {name:d?.name||'扫描设备',note:'搜索失败 · 重试'}
+ if(d){
+  const offline=scannerList&&!selected
+  return {name:d.name,note:connectionName(d)+' · '+(offline?'未找到':'平板扫描')}
+ }
+ if(!scannerList)return {name:'扫描设备',note:'USB / 局域网'}
+ return scannerList.length?{name:'选择扫描仪',note:'发现 '+scannerList.length+' 台'}:{name:'未找到扫描仪',note:'点击重新搜索'}
+}
+function scannerCard(page){
+ const {name,note}=scannerLabel()
+ const detail=page?[pageName(page),page.transport&&connectionName(page),page.dpi&&page.dpi+' dpi'].filter(Boolean).join(' · '):note
+ return icon('printer',23)+'<div><h4>'+esc(page?.source||name)+'</h4><small>'+esc(detail)+'</small></div>'+icon('next',17)
+}
+function updateScanners(){
+ const {name,note}=scannerLabel()
+ for(const label of $$('[data-scanner-name]'))label.textContent=name
+ const status=$('[data-scanner-status]')
+ if(status)status.textContent=note
+ const card=$('#scanDevice')
+ if(card&&!scanPage)card.innerHTML=scannerCard()
+ const list=$('#scannerList')
+ if(!list)return
+ const selected=selectedScanner()
+ const waiting=!!(scannerSearch||scannerTest)
+ const missing=data.scanner&&!selected
+ const result=scannerResult?.id===selected?.id?scannerResult:null
+ list.innerHTML=scannerSearch?'<p>正在搜索 USB 和局域网扫描仪…</p>':
+  scannerError?'<p>'+esc(scannerError)+'</p>':
+  (missing?'<p class="missing">未找到上次选择的 '+esc(data.scanner.name)+'（'+connectionName(data.scanner)+'）。请检查连接或选择其他设备。</p>':'')+
+  (scannerList?.map(d=>{
+   const active=d.id===selected?.id
+   const same=scannerList.some(o=>o!==d&&o.name===d.name&&o.transport===d.transport)
+   const detail=connectionName(d)+(same?' · 编号 '+d.id.slice(0,6):'')
+   return `<button class="choice" data-do="chooseScanner:${d.id}" aria-pressed="${active}" ${waiting?'disabled':''}>
+    ${icon('printer',22)}<div><h4>${esc(d.name)}</h4><small>${detail}</small></div>
+    ${active?icon('tick',19):''}</button>`
+  }).join('')||(!missing?'<p>未找到扫描仪。请检查 USB 连接，或确认设备与 Mac 在同一局域网。</p>':''))+
+  (scannerTest?'<p>正在检测平板和彩色扫描参数…</p>':result?'<p class="test-result">'+esc(result.message)+'</p>':
+    selected?'<p>已选择 '+esc(selected.name)+'（'+connectionName(selected)+'）</p>':
+    scannerList?.length?'<p>请选择要使用的扫描仪。</p>':'')
+ $('#refreshScanners').disabled=waiting
+ $('#testScanner').disabled=waiting||!selected
+}
+function refreshScanners(force=false){
+ if(scannerSearch)return scannerSearch
+ if(scannerTest)return scannerTest
+ if(!force&&scannerList?.length&&Date.now()-scannerLastSearch<30000)return
+ scannerError=''
+ scannerResult=null
+ scannerSearch=request('scanners',{}).then(items=>{
+  scannerList=items
+  scannerLastSearch=Date.now()
+ }).catch(error=>{
+  scannerList=null
+  scannerError=error.message
+ }).finally(()=>{
+  scannerSearch=null
+  updateScanners()
+ })
+ updateScanners()
+ return scannerSearch
+}
+function device(refresh=true){
+ const onForm=route==='scan'&&!scanPage
+ modal('扫描设备',`<div class="splitrow"><h4>可用设备</h4>${btn('refreshScanners','刷新','reset','link','id="refreshScanners"')}</div>
+  <div id="scannerList" role="status"></div>
+  <p class="helper">使用 macOS「图像捕捉」可识别的彩色平板，优先 300 dpi。局域网包括 Wi-Fi 和有线连接。仅支持玻璃平板，不使用自动进纸器。</p>
+  <p class="helper">「检测连接」只检查所选平板，不会扫描试卷。</p>`,
+  btn('testScanner','检测连接','','','id="testScanner"')+(onForm?btn('close','完成','','primary'):btn('go:scan','前往扫描','scan','primary')),'small scanner-dialog')
+ if(refresh)refreshScanners()
+ updateScanners()
+}
+function chooseScanner(id){
+ const d=scannerList?.find(d=>d.id===id)
+ if(!d||scannerTest||scannerSearch)return
+ data.scanner=d
+ scannerResult=null
+ save()
+ updateScanners()
+ $('#scannerList [aria-pressed="true"]')?.focus({preventScroll:true})
+}
+function testScanner(){
+ const d=selectedScanner()
+ if(!d||scannerSearch||scannerTest)return
+ scannerTest=request('checkScanner',{scanner:d.id}).then(info=>{
+  scannerResult={id:d.id,message:'连接成功 · '+connectionName(info)+' · 平板彩色 '+info.dpi+' dpi · '+info.depth+' 位 / 通道'}
+ }).catch(error=>{
+  scannerResult={id:d.id,message:error.message}
+ }).finally(()=>{
+  scannerTest=null
+  updateScanners()
+ })
+ updateScanners()
+ return scannerTest
+}
+function keyControls(compact=false){
+ if(!nativeKeychain)return ''
+ const badge='<span class="tag" id="keyState" role="status">正在检查</span>'
+ const edit=btn('keyEdit','填写 API Key','',compact?'link':'primary','id="keyEdit" disabled')
+ if(compact)return `<div class="settings-row key-row"><span>DeepSeek API Key ${badge}</span>${edit}</div>`
+ return `<section class="panel row key-panel" aria-labelledby="keyTitle">
+ <span class="tile purple">${icon('key',24)}</span>
+ <div class="key-copy"><div class="row"><h3 id="keyTitle">DeepSeek API Key</h3>${badge}</div>
+ <p>保存到这台 Mac 的钥匙串，识别时自动使用。也可以不保存，每次识别时临时输入。</p></div>
+ <div class="row">${edit}${btn('keyDelete','删除','','','id="keyDelete" aria-label="删除已保存的 API Key" hidden')}</div></section>`
+}
+function settings(){
+ return `${lead('偏好设置','修改会自动保存到本机。')}
+ ${keyControls()}
+ <div class="settings-grid"><section class="panel">${head('学生与复习')}
+ <label class="control"><span>学生昵称 · 会印在练习卷上</span><input id="student" maxlength="12" value="${esc(data.name)}" placeholder="输入昵称"></label>
+ <div class="settings-row">未掌握的题目<select id="days" aria-label="复习间隔">${[1,2,3,7].map(v=>opt(v,v+' 天后再练',data.days)).join('')}</select></div></section>
+ <section class="panel">${head('扫描与识别')}
+ <div class="settings-row">平板扫描${btn('device','<span data-scanner-name>'+esc(scannerLabel().name)+'</span>'+icon('next',15),'','link')}</div>
+ <div class="settings-row">本地文字识别<strong>Apple Vision</strong></div>
+ <div class="settings-row">云端识别<strong>DeepSeek · Flash</strong></div>
+ <p class="helper">提交前请核对发送范围。${nativeKeychain?'':'识别时在系统保密输入框临时填写密钥。'}用量可在每页试卷的「识别记录」中查看。</p></section>
+ <section class="panel">${head('组卷默认设置')}${formatControls(data)}<small>仅已确认的错题参与组卷。</small></section>
+ <section class="panel">${head('本机资料',nativeKeychain?'storageSettings':'about',nativeKeychain?'资料存储位置':'查看说明')}
+ <div class="settings-row"><span>试卷</span><strong>${paperCount()} 份 · ${catalog.length} 页</strong></div>
+ <div class="settings-row"><span>已收录错题</span><strong>${data.boxes.length} 道</strong></div>
+ <div class="settings-row"><span>本机服务</span>${btn('quit','退出拾题','local')}</div></section></div>`
+}
+function newScan(parent=null){
+ scanForm={title:parent?.title||'',subject:parent?.subject||'数学',size:parent?.size||'A4',group:parent?.group||null}
+ scanPage=null
+}
+function resumePage(p){
+ current=p;scanPage=p;scanForm={title:p.title,subject:p.subject,size:p.size,group:p.group}
+ go('scan',p)
+}
+// Bind the one approval to exactly the scans and originals shown on screen.
+function recognitionScope(pages){
+ return pages.map(p=>!p.questions&&p.teacher?
+  {id:p.id,sha:p.body,originalVersion:p.teacher.version,originalSha:p.teacher.alignedSha}:{id:p.id,sha:p.body})
+}
+function recognitionConsent(pages,batch=false){
+ const pending=examPending(pages),linked=pending.filter(p=>p.teacher)
+ const message=linked.length?
+  `DeepSeek 识别扫描正文后，自动逐题匹配${batch?'（已关联原版 '+linked.length+' 页）':''}。匹配按页另行调用，发送原版正文图、题面文字和选框位置。两步均按用量计费。`:
+  '仅将扫描正文和学科发送给 DeepSeek，按用量计费。'
+ const label=linked.length?'已核对扫描和原版正文，无个人信息，同意发送':'已检查正文完整，并排除姓名等个人信息'
+ return `<div class="notice">${icon('info',16)}<span>${message}</span></div>
+ <label class="agree"><input type="checkbox" id="${batch?'batchAgree':'agree'}" data-scope="${esc(JSON.stringify(recognitionScope(pages)))}" ${pending.every(p=>p.body)?'':'disabled'}>${label}</label>`
+}
+function approvedScope(pages,batch=false){
+ const consent=$(batch?'#batchAgree':'#agree')
+ if(!consent?.checked||consent.disabled)return
+ const scope=recognitionScope(pages)
+ if(consent.dataset.scope!==JSON.stringify(scope)){
+  consent.checked=false
+  $(batch?'#runExam':'#startAI').disabled=true
+  throw Error('正文或原版试卷已更改，请重新打开并核对。')
+ }
+ return scope
+}
+function comparisonRecord(p){
+ const report=autoReport(p)
+ if(!report)return ''
+ const matched=report.items?.filter(item=>item.matched).length
+ const status=report.failed?'首次匹配未完成':`已定位 ${matched} / ${report.items.length} 道原题`
+ const usage=report.usage
+ return `<div class="settings-row">自动匹配<strong>${status}</strong></div>
+ ${usage?`<div class="settings-row">匹配输入 / 输出<strong>${usage.prompt_tokens??'未知'} / ${usage.completion_tokens??'未知'} tokens</strong></div>`:''}`
+}
+function proofImage(p,original){
+ const label=original?'原版正文':'扫描正文'
+ return `<button type="button" class="proof-image" data-do="${original?'proofOriginal':'proofScan'}:${p.id}" aria-label="放大查看第 ${p.part} 页${label}">
+  <img src="${fileURL(p,original?'aligned.png':'preview.jpg')}" alt="${label}"><span>${label} ${icon('search',14)}</span></button>`
+}
+function viewProof(p,original){
+ const title='第 '+p.part+' 页 · '+(original?'原版正文':'扫描正文')
+ const src=fileURL(p,original?'aligned.png':'preview.jpg')
+ const zoom=$('.exam-approval .proof-zoom')
+ if(zoom){
+  zoom.hidden=false
+  zoom.innerHTML=`<div class="splitrow"><h4>${title}</h4>${btn('proofBack','收起','close','link')}</div><img src="${src}" alt="${title}">`
+  zoom.scrollIntoView({block:'start'})
+ }else modal(title,`<div class="full-sheet"><img src="${src}" alt="${title}"></div>`,btn('close','返回检查','','primary'),'large')
+}
+function scan(){
+ const p=scanPage,form=scanForm,continued=!p&&form.group
+ const pages=examPages(p||findPage(form.group))
+ const canRead=p?.body
+ const paired=canRead&&p.teacher
+ const step=p?1:0
+ const stages=['扫描试卷','AI 识别','校对错题','打印练习卷']
+ return `${p?`<div class="row page-switch scan-pages">${pageNavigation(p,pages)}</div>`:''}
+ <section class="panel steps">${stages.map((t,i)=>`<div class="${i===step?'now':i<step?'done':''}"><span>${i<step?icon('tick',15):i+1}</span>${t}</div>`).join('')}</section>
+ <div class="columns scan-layout"><section class="panel">
+ ${head(p?'检查正文':continued?'继续扫描':'新建试卷',p||continued?'go:scan':'','另扫新卷')}
+ <div class="control"><button class="choice selected" id="scanDevice" data-do="device">${scannerCard(p)}</button></div>
+ ${!p?`<label class="control"><span>试卷名称</span><input id="paperName" value="${esc(form.title)}" maxlength="60" placeholder="留空按日期和学科命名" ${continued?'disabled':''}></label>
+ ${continued?`<div class="continue-box">已扫描 ${pages.length} 页 · 接下来扫描第 ${(pages.at(-1)?.part||0)+1} 页${btn('exam:'+pages[0].id,'查看已扫页面','','link')}</div>`:`<div class="control"><span>学科</span>${tabs(['数学','语文','英语'],form.subject,'subject')}</div>
+ <div class="control"><span>试卷规格</span>${tabs(['A4 单页','A3 对折'],form.size==='A4'?'A4 单页':'A3 对折','size')}</div>`}
+ <div class="notice">${icon('info',17)}${form.size==='A4'?'将试卷正面朝下，对齐扫描玻璃板角标。':'按印刷页码依次扫每个 A4 面。双面 A3 通常扫 4 次，第 2 页起点「续扫一页」，最后点「处理整卷」。'}</div>
+ ${btn('startScan','开始扫描','scan','primary wide tall block')}
+ <input type="file" id="uploadImage" hidden accept=".tiff,.tif,image/jpeg,image/png,image/webp">
+ ${btn('import','导入已有扫描图片','folder','wide block')}`:`
+ <div class="settings-row"><span>学科</span><strong>${p.subject}</strong></div>
+ <div class="settings-row"><span>本地 OCR</span><strong>${canRead?'已识别 '+p.ocr+' 个文字区域':'未确定范围'}</strong></div>
+ <div class="settings-row"><span>正文范围</span>${btn('adjust','裁切 / 旋转','scan','link')}</div>
+ <div class="settings-row scan-source"><span>原版试卷 · 可选</span>${sourceButton(p)}</div>
+ ${keyControls(true)}
+ ${p.warning?`<div class="notice caution">${icon('info',16)}${esc(p.warning)}</div>`:''}
+ ${recognitionConsent([p])}
+ ${btn('recognize',paired?(pages.length>1?'仅识别并匹配本页':'识别错题并匹配原题'):pages.length>1?'只识别本页':'AI 识别错题','spark',pages.length>1?'soft wide':'primary wide tall','disabled id="startAI"')}
+ <div class="row scan-next">${btn('again:'+p.id,'续扫一页','plus','grow')}${pages.length>1?btn('exam:'+pages[0].id,'处理整卷 · '+pages.length+' 页','papers','primary grow'):''}</div>
+ ${pages.length===1?'<p class="helper scan-tip">还有其他页？点击「续扫一页」，全部扫完后可一次处理整卷。</p>':''}`}
+ </section><section class="panel scanner"><div class="splitrow"><h3>${p?(canRead?'将发送的正文':'整页预览 · 仅本机'):'扫描预览'}</h3>
+ ${tag(paired?(p.teacher.reliable?'自动匹配原题':'请核对对齐位置'):p?(canRead?'正文已裁切':'需要手动裁切'):'等待扫描',p&&(!canRead||paired&&!p.teacher.reliable)?'orange':'purple')}</div>
+ ${paired?`<div class="scan-board proof-pair">${proofImage(p,false)}${proofImage(p,true)}</div>
+ <small>点击图片放大检查。请确认两份正文对应同一页，题目和配图完整。</small>`:`
+ <div class="scan-board">${p?`<button data-do="${canRead?'original:'+p.id:'adjust'}" class="scan-result"><img src="${fileURL(p,canRead?'preview.jpg':'original.jpg')}" alt="扫描件"></button>`:`<div class="drop"><div>${$('#heroArt').innerHTML}</div><h3>准备好试卷后开始扫描</h3><p>先在本机定位正文，再核对发送区域。</p></div>`}</div>
+ <div class="splitrow"><small>${canRead?p.shape.join(' × ')+' 像素':p?'先框选试题，再进行识别。':'扫完一页即可添加原版 PDF 或图片。'}</small>${canRead?btn('original:'+p.id,'放大查看','eye','link'):''}</div>
+ `}
+ </section></div>`
+}
+// Only the local job ID and routing information survive a web view reload.
+// A lost status response must never resubmit a paid recognition request.
+const aiJobs=['recognize','recognizeGroup','matchPDF']
+function savedTask(){
+ try{
+  const t=JSON.parse(sessionStorage.getItem('activeTask'))
+  if(t&&aiJobs.includes(t.kind)&&/^[a-f0-9]{24}$/.test(t.job))return t
+ }catch{}
+ return null
+}
+function resumeTask(task){
+ return task.kind==='matchPDF'?runSourceMatch(null,task):perform(task.kind,{},null,task)
+}
+async function watchJob(kind,job,group){
+ const ai=aiJobs.includes(kind)
+ if(ai)sessionStorage.setItem('activeTask',JSON.stringify({kind,job,group}))
+ let failures=0,last={kind}
+ for(;;){
+  let info
+  try{
+   info=await request('job/'+job)
+  }catch(error){
+   if(!error.disconnected){
+    if(ai)sessionStorage.removeItem('activeTask')
+    throw error
+   }
+   if(++failures>5){
+    if(!ai)throw error
+    throw Object.assign(Error('本机连接中断，任务可能仍在进行。请重新查看进度，无需再次提交识别。'),{checkProgress:true})
+   }
+   progress('正在重新连接本机服务，继续查看原任务进度…',last)
+   await new Promise(resolve=>setTimeout(resolve,Math.min(2000,failures*500)))
+   continue
+  }
+  failures=0
+  last=info
+  if(info.status==='done'||info.status==='error'){
+   if(ai)sessionStorage.removeItem('activeTask')
+   if(info.status==='error')throw Error(info.message)
+   if(['scan','import','recognizeGroup'].includes(kind))progress(info.message,info)
+   return info.result
+  }
+  progress(info.message,info)
+  await new Promise(resolve=>setTimeout(resolve,kind==='scan'?280:450))
+ }
+}
+async function perform(kind,params={},file=null,resume=null){
+ if(busy)return
+ busy=true
+ try{
+  await flush()
+  closeDialog()
+  const part=params.group?(examPages(findPage(params.group)).at(-1)?.part||0)+1:1
+  progress('正在准备本机任务…',resume||{kind,part})
+  if(kind==='scan'&&!resume){
+   progress('正在查找 USB 和局域网扫描仪…',{kind,part})
+   if(scannerTest)await scannerTest
+   if(scannerSearch||!scannerList?.length)await refreshScanners()
+   const d=selectedScanner()
+   if(!d){device(false);return}
+   params={...params,scanner:d.id}
+   if(!data.scanner){data.scanner=d;save();await flush()}
+  }
+  const {job}=resume||await request(kind,params,file)
+  const result=await watchJob(kind,job,params.group||resume?.group)
+  loadLibrary(await request('library'))
+  current=findPage(result.id)
+  if(!current)throw Error('试卷尚未保存，请检查磁盘。')
+  if(kind==='recognizeGroup'){
+   const pages=examPages(current),first=examReview(pages)[0]
+   openEditor((first||current).id,true)
+   const failed=pages.filter(p=>autoReport(p)?.failed)
+   toast(failed.length?'识别结果已保存，第 '+failed.map(p=>p.part).join('、')+' 页原题匹配未完成':'全卷 '+pages.length+' 页已识别，请按页校对')
+  }else if(kind==='recognize'){
+   openEditor(current.id)
+   if(autoReport(current)?.failed)toast('识别结果已保存，可在「校对错题」中重新匹配原题')
+  }
+  else if(['linkPDF','pdf','detach'].includes(kind)){
+   await afterSourceChange(kind,params,result)
+  }else if(kind==='rename'){
+   if(inExam())openExam(current,focus)
+   else go('papers')
+   toast('已更新名称')
+  }else resumePage(current)
+ }catch(error){
+  if(kind==='scan'){
+   scannerLastSearch=0
+   scannerResult=null
+  }
+  if(kind==='recognizeGroup'&&!error.checkProgress){
+   loadLibrary(await request('library'))
+   const pages=catalog.filter(p=>p.group===(params.group||resume?.group)).sort((a,b)=>a.part-b.part)
+   openExam(examPending(pages)[0]||pages[0],{batch:true})
+  }
+  throw error
+ }finally{
+  finishProgress()
+  busy=false
+ }
+}
+function cropDialog(pdf=false){
+ const doc=pdf?pdfSession:null
+ if(pdf&&!doc?.ready)return
+ const p=pdf?doc.p:current
+ const saved=pdf?(doc.rect??(differentSource(doc)?null:p.teacher.rect)):p.rect
+ const full=[0,0,1,1]
+ let rect=(saved||full).slice()
+ const isFull=()=>rect.every((v,i)=>v===full[i])
+ const src=pdf?doc.fullSrc:fileURL(p,'original.jpg')
+ modal(pdf?'框选原版试卷中相同的正文区域':'调整试卷正文',`<p>在图上拖出范围，或拖动四角微调。${pdf?'请选取和右侧扫描图相同的正文。':'保留题号和完整题目，避开姓名、学校及班级。'}</p>
+ <div class="crop-wrap ${pdf?'paired':''}"><div class="crop-surface"><img draggable="false" alt="原始页面" src="${src}"><div id="selection">${['nw','ne','sw','se'].map(x=>`<i data-handle="${x}"></i>`).join('')}</div></div>${pdf?`<img src="${fileURL(p,'preview.jpg')}" alt="正文对照">`:''}</div>`,
+ btn('fullCrop','整页')+(!pdf?btn('rotate','顺时针旋转 90°','reset'):'')+'<div class="grow"></div>'+btn(pdf?'returnPDF':'close','取消')+btn('cropNow',pdf?'应用选框':'裁切并重新 OCR','tick','primary'),'large')
+ const board=$('.crop-surface'),box=$('#selection')
+ const paint=()=>Object.assign(box.style,{left:rect[0]*100+'%',top:rect[1]*100+'%',width:(rect[2]-rect[0])*100+'%',height:(rect[3]-rect[1])*100+'%',cursor:isFull()?'crosshair':'move'})
+ function point(e){
+  const r=board.getBoundingClientRect()
+  return [Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))]
+ }
+ board.onpointerdown=e=>{
+  e.preventDefault()
+  board.setPointerCapture(e.pointerId)
+  const h=e.target.dataset.handle
+  const a=h?[rect[h.endsWith('w')?2:0],rect[h.startsWith('n')?3:1]]:point(e)
+  const start=rect.slice(),move=e.target===box&&!isFull()
+  board.onpointermove=ev=>{
+   const [x,y]=point(ev)
+   if(move){
+    const dx=Math.min(1-start[2],Math.max(-start[0],x-a[0])),dy=Math.min(1-start[3],Math.max(-start[1],y-a[1]))
+    rect=start.map((n,i)=>n+(i%2?dy:dx))
+   }else rect=[Math.min(a[0],x),Math.min(a[1],y),Math.max(a[0],x),Math.max(a[1],y)]
+   paint()
+  }
+  board.onlostpointercapture=()=>board.onpointermove=null
+ }
+ $('[data-do=fullCrop]').onclick=()=>{rect=full.slice();paint()}
+ $('[data-do=cropNow]').onclick=()=>{
+  if(Math.min(rect[2]-rect[0],rect[3]-rect[1])<.04)return toast('选区太小，请重新选择')
+  if(pdf){
+   doc.rect=!saved&&isFull()?null:rect
+   return renderManager(doc)
+  }
+  perform('crop',{id:p.id,rect,angle:p.angle}).catch(showError)
+ }
+ paint()
+}
+
+
+async function handleLive(a,k){
+ switch(a){
+  case 'storageSettings':return storageSettings()
+  case 'storageCopy':case 'storageSwitch':case 'storageReveal':desktopSend(a);break
+  case 'keyStatus':case 'keyEdit':case 'keyDelete':desktopSend(a);break
+  case 'reviewNext':return openEditor(ready().find(p=>draft(p).some(b=>!b.ok))?.id||current?.id,true)
+  case 'checkProgress':{
+   const task=savedTask()
+   closeDialog()
+   if(task)return resumeTask(task)
+   break
+  }
+  case 'startScan':return perform('scan',scanForm)
+  case 'refreshScanners':return refreshScanners(true)
+  case 'chooseScanner':return chooseScanner(k)
+  case 'testScanner':return testScanner()
+  case 'size':scanForm.size=k.slice(0,2);render();break
+  case 'subject':scanForm.subject=k;render();break
+  case 'import':$('#uploadImage').click();break
+  case 'again':newScan(findPage(k));go('scan',true);break
+  case 'adjust':cropDialog();break
+  case 'rotate':return perform('crop',{id:current.id,angle:(current.angle+90)%360})
+  case 'proofOriginal':case 'proofScan':return viewProof(findPage(k),a==='proofOriginal')
+  case 'proofBack':{
+   const zoom=$('.exam-approval .proof-zoom')
+   zoom.hidden=true
+   zoom.replaceChildren()
+   $('.exam-approval .modbody').scrollTop=0
+   break
+  }
+  case 'recognize':{
+   if(!scanPage||route!=='scan')return
+   const scope=approvedScope([scanPage])
+   if(scope)return perform('recognize',scope[0])
+   break
+  }
+  case 'pdf':return pdfDialog(findPage(k))
+  case 'returnPDF':return renderManager(pdfSession)
+  case 'pdfCrop':return cropDialog(true)
+  case 'detach':return perform('detach',{id:pdfSession.p.id})
+  case 'original':case 'clean':current=findPage(k);showPaper(a);break
+  case 'runInfo':{
+   const p=findPage(k)
+   const usage=p.usage||{},recorded=examPages(p).filter(q=>q.questions)
+   modal('识别记录',`${pageSwitcher(p,recorded,'runInfo')}<h4>${esc(pageName(p))}</h4><p>${esc(p.source)} · ${p.date}</p>
+    <div class="settings-row">本地 OCR<strong>Apple Vision · ${p.ocr} 个文字区域</strong></div>
+    <div class="settings-row">正文大小<strong>${p.shape.join(' × ')} 像素</strong></div>
+    <div class="settings-row">云端识别<strong>${esc(p.model)} · ${p.elapsed} 秒</strong></div>
+    <div class="settings-row">输入 / 输出<strong>${usage.prompt_tokens??'未知'} / ${usage.completion_tokens??'未知'} tokens</strong></div>
+    <div class="settings-row">初次识别<strong>${p.total} 个题目区域</strong></div>
+    <div class="settings-row">本地复核<strong>预选 ${p.selected} 道，含 ${p.uncertain} 道存疑</strong></div>
+    ${comparisonRecord(p)}
+    <p class="helper">预选结合云端结果、题目位置与红笔交叉笔画。最终收录以人工确认的清单为准。</p>`,btn('close','关闭')+btn('correct:'+k,'校对错题','pencil','primary'),'small')
+   revealPageNumber($('.dialog'))
+   break
+  }
+  case 'removePaper':return askRemovePaper(k)
+  case 'confirmRemovePaper':return removePaper(k)
+  case 'rename':
+   current=findPage(k)
+   modal('重命名试卷',`<label class="control">同一份试卷的所有页面会一起更名<input id="rename" value="${esc(current.title)}" maxlength="60"></label>`,btn('close','取消')+btn('doRename','保存','','primary'),'small')
+   break
+  case 'doRename':return perform('rename',{id:current.id,title:$('#rename').value})
+  default:return handleSource(a,k)
+  case 'quit':{
+   if(desktopSend('quit'))return
+   await flush()
+   await request('quit',{})
+   document.body.innerHTML='<div class="empty"><h2>已退出拾题</h2><p>错题本已保存在本机。可以关闭此页，下次双击拾题重新打开。</p></div>'
+   break
+  }
+ }
+}
+document.addEventListener('input',({target:t})=>{
+ if(t.id==='paperName')scanForm.title=t.value
+ if(t.id==='agree')$('#startAI').disabled=!t.checked
+})
+document.addEventListener('change',({target:t})=>{
+ if(t.id==='uploadImage'&&t.files[0])perform('import',scanForm,t.files[0]).catch(showError)
+ if(t.id==='uploadPDF'&&t.files.length)readOriginalFiles(t.files)
+})
+async function boot(){
+ const snapshot=await request('library')
+ loadLibrary(snapshot)
+ go('home')
+ desktopSend('ready')
+ const task=snapshot.job||savedTask()
+ if(task)await resumeTask(task).catch(showError)
+}
+boot().catch(e=>{$('#view').innerHTML=empty('无法载入本机资料，请双击拾题重新打开。');showError(e)})

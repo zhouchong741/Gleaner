@@ -1,0 +1,541 @@
+"""Local single-user acquisition and processing. Page IDs never contain path components."""
+import json
+import os
+from pathlib import Path
+import re
+from datetime import datetime
+import secrets
+import select
+import subprocess
+import sys
+import tempfile
+import time
+import shutil
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+HERE = Path(__file__).resolve().parent
+BASE = HERE.parent
+sys.path.insert(0, str(BASE / 'ai'))
+import analyze
+
+REQUIRE_HOME = os.environ.get('SHITI_REQUIRE_HOME')=='1'
+_location = os.environ.get('SHITI_HOME')
+if REQUIRE_HOME and (not _location or not Path(_location).is_absolute() or Path(_location).is_symlink()):
+    raise RuntimeError('所选资料目录无效，请重新选择。')
+HOME = Path(_location or (Path.home()/'Library/Application Support/拾题')).resolve()
+LIB = HOME/'papers'
+BIN = HOME/'tools'
+
+def ensure_storage():
+    if REQUIRE_HOME:
+        archive=HOME/'archive.json'
+        if (not HOME.is_dir() or not LIB.is_dir() or not archive.is_file()
+                or archive.is_symlink() or (HOME/'service.lock').is_symlink()):
+            raise RuntimeError('所选资料库不完整，请检查目录与磁盘连接。')
+    for path in (HOME, LIB, BIN):
+        if path.is_symlink():
+            raise RuntimeError('拾题的本机资料路径已改变，请退出后检查资料文件夹。')
+        if REQUIRE_HOME and path!=BIN:continue
+        path.mkdir(parents=not REQUIRE_HOME, exist_ok=True, mode=0o700)
+
+ensure_storage()
+
+def write(file, obj):
+    content = json.dumps(obj, ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
+    with tempfile.NamedTemporaryFile(dir=file.parent,delete=False) as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name,file)
+
+def read(file):
+    return json.loads(file.read_text())
+
+def get_root(ident):
+    if not isinstance(ident,str) or not re.fullmatch(r'[0-9a-f]{20}',ident):
+        raise ValueError('无效的试卷编号')
+    root = LIB/ident
+    if LIB.is_symlink() or root.is_symlink() or any((root/item).is_symlink() for item in ('page.json','originals','deepseek')):
+        raise ValueError('试卷资料包含符号链接，请检查资料库。')
+    if not (root/'page.json').is_file():
+        raise ValueError('未找到这页试卷')
+    return root
+
+def set_meta(root,**kw):
+    path = root/'page.json'
+    data = read(path)
+    if 'teacher' in kw or 'body' in kw:
+        data.pop('autoMatch',None)
+    data.update(kw)
+    write(path,data)
+    return data
+
+def allocate(title='',subject='数学',size='A4',part=1,group=None,**_):
+    ensure_storage()
+    ident=secrets.token_hex(10)
+    if subject not in ('数学','语文','英语') or size not in ('A4','A3'):
+        raise ValueError('学科或试卷规格无效')
+    part=int(part)
+    if group:
+        parent=read(get_root(group)/'page.json')
+        group=parent['group']
+        part=next_part(group)
+        title,subject,size=parent['title'],parent['subject'],parent['size']
+    elif part!=1:
+        raise ValueError('请先扫描第一页')
+    root=LIB/ident
+    root.mkdir(mode=0o700)
+    (root/'originals').mkdir(mode=0o700)
+    now=datetime.now()
+    title=str(title).strip()[:60] or now.strftime('%m月%d日')+subject+'试卷'
+    write(root/'page.json',dict(id=ident,title=title,subject=subject,size=size,part=part,
+        group=group or ident,date=now.date().isoformat(),created=now.isoformat(),stage='new'))
+    return root
+
+def catalog():
+    pages=[]
+    for file in LIB.glob('*/page.json'):
+        root=get_root(file.parent.name)
+        page=read(root/'page.json')
+        if page.get('id')!=root.name:
+            raise ValueError('试卷编号与目录不一致，请检查资料库。')
+        pages.append(page)
+    return sorted(pages,key=lambda p:p['created'],reverse=True)
+
+def next_part(group):
+    # An interrupted capture may retain a partial image for recovery. It is
+    # not yet a visible page and must not reserve a number on the next scan.
+    if not group:return 1
+    return 1+max((p['part'] for p in catalog() if p['group']==group and p['stage']!='new'),default=0)
+
+def native(name):
+    components={'vision':(BASE/'ai/vision.swift','本地 OCR'),
+                'capture':(HERE/'capture.m','扫描'),
+                'original-images':(HERE/'OriginalImages.swift','原卷图片处理')}
+    if name not in components:
+        raise ValueError('不支持的本机组件。')
+    bundled=BASE/'bin'/name
+    if bundled.is_file():
+        if not os.access(bundled,os.X_OK):
+            raise RuntimeError('应用内的本机组件无法运行，请重新安装拾题。')
+        return bundled
+    target=BIN/name
+    src,label=components[name]
+    if not src.is_file():
+        raise RuntimeError(f'应用中缺少{label}组件，请重新安装拾题。')
+    if not target.is_file() or target.stat().st_mtime_ns<src.stat().st_mtime_ns:
+        compiler=(['/usr/bin/clang','-fobjc-arc','-framework','Foundation','-framework','ImageCaptureCore']
+                  if name=='capture' else ['/usr/bin/swiftc'])
+        tmp=target.with_suffix('.'+secrets.token_hex(5))
+        result=subprocess.run(compiler+[str(src),'-o',str(tmp)],capture_output=True,timeout=180)
+        if result.returncode:
+            raise RuntimeError(f'无法编译{label}组件，请检查 Xcode 命令行工具。')
+        tmp.chmod(0o700)
+        tmp.replace(target)
+    return target
+
+class ScanProgress(str):
+    """Keep legacy status callbacks string-compatible while reporting actual scan state."""
+    def __new__(cls,message,stage,percent=None):
+        value=super().__new__(cls,message)
+        value.stage=stage
+        value.percent=percent
+        return value
+
+_SCAN_ERRORS={
+    1:'未找到所选扫描仪。请检查电源、USB 或局域网连接，再刷新设备列表。',
+    2:'无法打开扫描仪。请退出占用它的程序，再用「图像捕捉」检查连接。',
+    3:'无法按平板尺寸选择合适的分辨率。请用「图像捕捉」扫描后导入图片。',
+    4:'扫描超过时限，请检查设备和网络连接。',
+    5:'扫描未完成，请检查设备后重试。',
+    6:'此设备没有可用的平板扫描单元。拾题暂不支持自动进纸，请改用玻璃平板或导入图片。',
+    7:'设备无法进行彩色扫描。请检查「图像捕捉」中的色彩设置，以便保留红笔标记。',
+    8:'扫描仪尚未就绪，请检查是否被占用，或在「图像捕捉」中确认平板可用。',
+}
+
+def _scanner_id(value):
+    if not isinstance(value,str) or not re.fullmatch('[a-f0-9]{64}',value):
+        raise ValueError('请刷新设备列表，选择一台扫描仪。')
+    return value
+
+def _scanner_info(item,target=None):
+    if not isinstance(item,dict) or item.get('transport') not in ('usb','network','local') or not isinstance(item.get('name'),str):
+        raise ValueError('扫描设备信息无效，请重新搜索。')
+    name=re.sub(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]',' ',item['name']).strip()
+    result=dict(id=_scanner_id(item.get('id')),name=name[:128] or '扫描仪',transport=item['transport'])
+    if target is not None:
+        dpi,depth=item.get('dpi'),item.get('depth')
+        if result['id']!=target or type(dpi) is not int or not 1<=dpi<=12000 or depth not in (8,16):
+            raise ValueError('扫描设备或参数已改变，请重新检测。')
+        result.update(dpi=dpi,depth=depth)
+    return result
+
+def scanner_query(target=None):
+    # Enumeration never opens sessions. The optional check configures only the
+    # selected flatbed, without requesting a scan or allocating a page.
+    args=['--list'] if target is None else ['--check',_scanner_id(target)]
+    result=subprocess.run([str(native('capture')),*args],stdin=subprocess.DEVNULL,
+                          capture_output=True,timeout=10 if target is None else 26)
+    if result.returncode:
+        raise RuntimeError(_SCAN_ERRORS.get(result.returncode,'无法检测扫描仪，请重试。'))
+    try:
+        info=json.loads(result.stdout)
+    except (UnicodeError,ValueError):
+        raise RuntimeError('无法读取扫描仪信息，请重试。') from None
+    if target is not None:return _scanner_info(info,target)
+    if not isinstance(info,list):raise ValueError('无法读取扫描仪列表。')
+    return sorted((_scanner_info(d) for d in info),key=lambda d:(d['transport']!='usb',d['name'],d['id']))
+
+_SCAN_EVENTS={
+    b'scan:found': ScanProgress('已找到扫描仪，正在打开设备','connect'),
+    b'scan:open': ScanProgress('已连接，正在准备平板扫描','connect'),
+    b'scan:initializing': ScanProgress('扫描仪正在预热','connect'),
+    b'scan:warming': ScanProgress('扫描仪正在预热','scan'),
+    b'scan:received': ScanProgress('已收到扫描原件，正在保存到本机','save'),
+}
+
+def _capture(root,progress,scanner,timeout=145):
+    # Only allowlisted messages can reach the UI. Use a single deadline for
+    # partial lines, a wedged driver, or a child that closes stdout but hangs.
+    command=[str(native('capture')),'--scan',_scanner_id(scanner)]
+    settings=None
+    message='正在进行彩色扫描'
+    with (root/'scanner.log').open('wb') as log, subprocess.Popen(
+            command,cwd=root,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=log) as child:
+        deadline=time.monotonic()+timeout
+        pending=b''
+        last=0
+        try:
+            while True:
+                remaining=deadline-time.monotonic()
+                if remaining<=0 or not select.select([child.stdout],[],[],remaining)[0]:
+                    raise subprocess.TimeoutExpired(command,timeout)
+                chunk=os.read(child.stdout.fileno(),4096)
+                if not chunk:break
+                *lines,pending=(pending+chunk).split(b'\n')
+                if len(pending)>2048:pending=b'?'
+                for line in lines:
+                    if line in _SCAN_EVENTS:
+                        progress(_SCAN_EVENTS[line])
+                    elif line.startswith(b'scan:settings:'):
+                        settings=_scanner_info(json.loads(line.split(b':',2)[2]),scanner)
+                        message=f"正在进行 {settings['dpi']} dpi 彩色扫描"
+                    elif line==b'scan:started':
+                        progress(ScanProgress(message,'scan'))
+                    elif re.fullmatch(rb'scan:[0-9]{1,3}',line):
+                        percent=int(line[5:])
+                        if last<percent<=100:
+                            last=percent
+                            progress(ScanProgress(message,'scan',percent))
+            rc=child.wait(timeout=max(0,deadline-time.monotonic()))
+        except BaseException:
+            child.kill()
+            raise
+    if rc:raise RuntimeError(_SCAN_ERRORS.get(rc,'扫描失败，请检查设备。'))
+    if not settings:raise RuntimeError('未收到扫描参数，请重新检测设备。')
+    return settings
+
+def _original_files(root):
+    return [p for p in (root/'originals').iterdir() if p.suffix.lower() in ('.tif','.tiff','.png','.jpg','.jpeg')
+            and not p.is_symlink() and p.is_file()]
+
+def acquire(root,upload=None,progress=lambda s:None,scanner=None):
+    extra={}
+    if upload is None:
+        settings=_capture(root,progress,scanner)
+        files=_original_files(root)
+        if len(files)!=1:raise RuntimeError('未收到单张平板扫描原件，请检查设备。')
+        file=files[0]
+        source=settings['name']
+        extra=dict(transport=settings['transport'],dpi=settings['dpi'],depth=settings['depth'])
+    else:
+        file=root/'originals'/'import'
+        file.write_bytes(upload)
+        source='导入图片'
+    progress(ScanProgress('正在保存原件并生成预览','save'))
+    file.chmod(0o600)
+    try:
+        with Image.open(file) as src:
+            if src.format not in ('JPEG','PNG','TIFF','WEBP') or max(src.size)>12000 or src.width*src.height>45000000 or getattr(src,'n_frames',1)!=1:
+                raise ValueError('请导入单页的 JPEG、PNG、TIFF 或 WebP 图片，最大 4500 万像素。')
+            im=ImageOps.exif_transpose(src).convert('RGB')
+    except (UnidentifiedImageError,Image.DecompressionBombError) as exc:
+        raise ValueError('无法打开图片，请检查格式及大小。') from exc
+    im.info.clear()
+    im.save(root/'original.png')
+    preview(im,root/'original.jpg')
+    set_meta(root,source=source,stage='local',dimensions=list(im.size),angle=0,**extra)
+
+def preview(im,file):
+    im=im.copy()
+    im.thumbnail((1500,1800),Image.Resampling.LANCZOS)
+    im.save(file,format='JPEG',quality=90)
+
+def pixel_rect(rect,im):
+    if not isinstance(rect,list) or len(rect)!=4 or not all(isinstance(x,(float,int)) and 0<=x<=1 for x in rect):
+        raise ValueError('请在整页范围内选择正文')
+    x,y,r,b=[round(a*d) for a,d in zip(rect,im.size*2)]
+    if min(r-x,b-y)<100:
+        raise ValueError('所选范围太小，请重新选择')
+    return (x,y,r,b)
+
+def prepare(root,rect=None,angle=0):
+    meta=read(root/'page.json')
+    if meta['stage']=='ready' or (root/'deepseek/prediction.json').exists():
+        raise ValueError('本页已有识别结果，请另建一页再裁切。')
+    if angle not in (0,90,180,270):
+        raise ValueError('旋转角度无效')
+    with Image.open(root/'original.png') as source:
+        im=source.rotate(-angle,expand=True)
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        p=Path(work)
+        (p/'vision').symlink_to(native('vision'))
+        file=p/'input.png'
+        if rect:
+            box=pixel_rect(rect,im)
+            im.crop(box).save(file)
+            analyze.prepare(file,p,True)
+        else:
+            im.save(file)
+            try:
+                analyze.prepare(file,p)
+                box=read(p/'body-ocr.json')['bounds']
+            except (ValueError,IndexError):
+                preview(im,root/'original.jpg')
+                return set_meta(root,stage='local',angle=angle,rect=[0,0,1,1],body=None,
+                     warning='未能自动定位正文。请手动框选不含个人信息的题目区域。',teacher=None)
+        info=read(p/'body-ocr.json')
+        info['bounds']=box
+        with Image.open(p/'body.png') as body:
+            preview(body,p/'preview.jpg')
+            sz=list(body.size)
+        preview(im,root/'original.jpg')
+        for name in ('preview.jpg','body.png'):
+            (p/name).replace(root/name)
+        write(root/'body-ocr.json',info)
+    warning='' if len(info['rows'])>=2 else '正文文字很少，请先检查试卷是否放置正确。'
+    return set_meta(root,stage='prepared',angle=angle,rect=[v/d for v,d in zip(box,im.size*2)],
+        body=info['sha256'],ocr=len(info['rows']),shape=sz,teacher=None,warning=warning)
+
+def scan(options,upload=None,progress=lambda s:None):
+    scanner=_scanner_id(options.get('scanner')) if upload is None else None
+    root=allocate(**options)
+    progress(ScanProgress('正在查找所选扫描仪','connect') if upload is None else
+             ScanProgress('正在读取本机图片','save'))
+    try:
+        acquire(root,upload,progress=progress,scanner=scanner)
+    except Exception:
+        if root.is_dir() and not _original_files(root):
+            shutil.rmtree(root)
+        raise
+    progress(ScanProgress('正在用 Apple Vision 定位正文，排除卷头并核对文字','ocr'))
+    page=prepare(root)
+    progress(ScanProgress('已保存，请检查正文范围','done'))
+    return page
+
+def prompt_key():
+    # Keep the secret entirely outside the web page, command arguments, and logs.
+    result=subprocess.run(['/usr/bin/osascript','-e','''tell current application
+    activate
+    set reply to display dialog "请输入 DeepSeek API Key。仅发送核对后的试题正文图片，按实际用量计费。密钥仅供本次识别使用，不保存到文件。" with title "拾题 · 识别试卷" default answer "" with hidden answer buttons {"取消","开始识别"} default button "开始识别" cancel button "取消"
+    return text returned of reply
+end tell'''],capture_output=True,text=True)
+    if result.returncode and '-128' not in result.stderr:
+        raise RuntimeError('未能打开 Mac 保密输入框。试卷和本地 OCR 已保留，可稍后继续识别。')
+    if result.returncode or not result.stdout.strip():
+        raise ValueError('已取消。试卷和本地 OCR 已保留，可稍后继续识别。')
+    return result.stdout.strip()
+
+def desktop_key(channel):
+    """Ask the Mac host once per uncached request. The server admits one job at a time."""
+    failure='无法读取 DeepSeek API Key，请在「系统设置」中填写或更换后重试。'
+    try:
+        if channel.write(b'K')!=1:
+            raise OSError
+        line=channel.readline(8192)
+        if not line.endswith(b'\n'):
+            # Do not treat the tail of an oversized frame as a future credential.
+            channel.close()
+            raise OSError
+        reply=json.loads(line.decode('utf-8'))
+    except (OSError,ValueError,RecursionError):
+        # Parsing exceptions can include the original input. Never return them to HTTP.
+        raise RuntimeError('无法读取 DeepSeek API Key，请重新打开拾题，在「系统设置」中检查后重试。') from None
+    if isinstance(reply,dict) and len(reply)==1:
+        if reply.get('cancelled') is True:
+            raise ValueError('已取消识别。试卷和本地 OCR 已保留，可稍后重试。')
+        key=reply.get('key')
+        if isinstance(key,str) and re.fullmatch(r'[!-~]+',key):
+            return key
+    raise RuntimeError(failure)
+
+def recognition_key(progress,key_channel):
+    if key_channel is not None:
+        progress('正在读取 DeepSeek API Key，请留意拾题的密码输入框')
+        return desktop_key(key_channel)
+    key=os.environ.get('DEEPSEEK_API_KEY','').strip()
+    if not key:
+        progress('等待在 Mac 系统的保密输入框中输入 DeepSeek API Key')
+        key=prompt_key()
+    return key
+
+def check_original(root,page,version,sha):
+    """Bind opt-in to the exact aligned crop, including on old attachments."""
+    if version is None and sha is None:
+        return None
+    teacher=page.get('teacher') or {}
+    source=root/'aligned.png'
+    expected=teacher.get('alignedSha') or sha
+    if (not isinstance(version,str) or not version or teacher.get('version')!=version
+            or (sha is not None and sha!=expected) or not expected
+            or root.is_symlink() or source.is_symlink() or not source.is_file()
+            or analyze.digest(source)!=expected):
+        raise ValueError(f'第 {page["part"]} 页原版正文已变化或缺失，请重新核对。')
+    return expected
+
+
+def identify(ident,sha,progress=lambda s:None,*,key_channel=None,key_provider=None,
+             original_version=None,original_sha=None):
+    import recognize
+    root=get_root(ident)
+    page=read(root/'page.json')
+    if page['stage']=='ready':
+        return page
+    if page['stage']!='prepared' or not sha or page['body']!=sha or analyze.digest(root/'body.png')!=sha:
+        raise ValueError('正文已变化，请重新预览核对。')
+    approved=check_original(root,page,original_version,original_sha)
+    key=None
+    def get_key():
+        nonlocal key
+        if key is None:
+            key=key_provider() if key_provider else recognition_key(progress,key_channel)
+        return key
+
+    cache=root/'deepseek/prediction.json'
+    if not cache.exists():
+        cache=recognize.recovery(root,sha,page['subject'])
+    try:
+        if cache:
+            progress('正在校验本页已有结果并恢复排版')
+            recognize.run(root,'',page['subject'],cached=cache)
+        else:
+            get_key()
+            progress('正在用 DeepSeek 识别题目，再以本地 OCR 和红笔笔画复核')
+            recognize.run(root,key,page['subject'])
+        info=read(root/'deepseek/review.json')
+        qs=info['questions']
+        # Commit recognition first. A matching error must never trigger a second scan request.
+        ready=set_meta(root,stage='ready',model=info['run']['model'],usage=info['run']['usage'],
+            elapsed=info['run']['elapsed'],total=len(qs),selected=sum(q['status']!='none' for q in qs),
+            uncertain=sum(q['status']=='uncertain' for q in qs))
+        if not approved or not ready['selected']:
+            return ready
+        try:
+            import source_ai
+            progress(ScanProgress('已保存错题，正在逐题匹配原版正文','compare'))
+            if ready['body']!=sha or analyze.digest(root/'body.png')!=sha:
+                raise ValueError('扫描正文已变化，请重新核对。')
+            check_original(root,ready,original_version,approved)
+            result=source_ai.match_initial(ready,approved,progress,get_key)
+        except Exception:
+            # Do not expose provider errors or retry a potentially billed request.
+            progress('本页原题匹配未完成，已保留错题识别结果')
+            result=dict(body=sha,version=original_version,failed=True)
+        return set_meta(root,autoMatch=result)
+    finally:
+        key=None
+
+def check_teacher_version(page,version):
+    linked=page.get('teacher') or {}
+    if not isinstance(version,str) or not version or linked.get('version')!=version:
+        raise ValueError('原版试卷已变化，请重新打开。')
+    return linked
+
+def attach_pdf(ident,number=1,half='full',rect=None,upload=None,rotation=0,*,version=None):
+    import teacher
+    root=get_root(ident)
+    page=read(root/'page.json')
+    if not page.get('body'):
+        raise ValueError('请先在本机选好试卷正文。')
+    linked=page.get('teacher') or {}
+    if version is not None:
+        check_teacher_version(page,version)
+    # Reopening an existing manual crop and saving it unchanged must not
+    # create a new source version or invalidate the per-question matches.
+    if (not upload and linked and type(number) is int and number==linked.get('number')
+            and type(rotation) is int and rotation==linked.get('rotation',0)
+            and half==linked.get('half','full') and (rect is None or rect==linked.get('rect'))):
+        return page
+    # Save only the actual attachment and the current alignment. A broken upload
+    # never replaces the last working alignment.
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        p=Path(work)
+        source=root/'teacher.pdf'
+        if upload:
+            if not upload[:1024].lstrip().startswith(b'%PDF-'):
+                raise ValueError('请选择 PDF 文件。')
+            source=p/'teacher.pdf'
+            source.write_bytes(upload)
+        if not source.is_file():
+            raise ValueError('请先添加原卷。')
+        count=teacher.render(source,number,p/'pdf.png',half,rotation)
+        result=teacher.align(root/'body.png',p/'pdf.png',p/'aligned.png',rect)
+        if version is not None:
+            check_teacher_version(read(root/'page.json'),version)
+        for file in p.glob('*'):
+            if file.name in ('pdf.png','aligned.png','teacher.pdf'):
+                file.replace(root/file.name)
+        result.update(count=count,number=number,half=half,rotation=rotation,version=secrets.token_hex(6),
+                      alignedSha=analyze.digest(root/'aligned.png'))
+        if not upload and linked.get('kind')=='images':
+            result['kind']='images'
+        return set_meta(root,teacher=result)
+
+def detach_pdf(ident):
+    root=get_root(ident)
+    info=set_meta(root,teacher=None)
+    for name in ['teacher.pdf','pdf.png','aligned.png']:
+        (root/name).unlink(missing_ok=True)
+    return info
+
+def editor_doc(ident):
+    import editor_live
+    root=get_root(ident)
+    page=read(root/'page.json')
+    if page['stage']!='ready':
+        raise ValueError('这页还没有完成识别。')
+    return editor_live.build(root/'deepseek/AI实卷校对.html',root/'aligned.png' if page.get('teacher') else None)
+
+def summary(meta):
+    teacher=meta.get('teacher')
+    if meta['stage']=='prepared' and teacher and not teacher.get('alignedSha'):
+        # Older local PDFs/images lack a digest. Supply one with the preview
+        # without migrating or otherwise changing a user's paper on disk.
+        source=get_root(meta['id'])/'aligned.png'
+        if source.is_file() and not source.is_symlink():
+            return dict(meta,teacher=dict(teacher,alignedSha=analyze.digest(source)))
+    if meta['stage']!='ready':return meta
+    import editor_live
+    from html import unescape
+    root=get_root(meta['id'])
+    doc=(root/'deepseek/AI实卷校对.html').read_text()
+    drawing,h=editor_live._drawing(doc,None)
+    questions=editor_live._questions(doc,h)
+    report=read(root/'deepseek/review.json')
+    editor_live.section_titles(questions,root/'deepseek/AI实卷校对.html',report)
+    metadata={q['id']:q for q in report['questions']}
+    for item in questions:
+        q=metadata[item['id']]
+        item['instruction']=unescape(item['instruction'])
+        item.update({k:q.get(k,'') for k in ['topic','answer','explain','mark','doubt']})
+        item['keywords']=' '.join(q['lines'])+' '+json.dumps(q.get('tables',[]),ensure_ascii=False)
+    return dict(meta,height=h,questions=questions,blank=drawing[drawing.index('<g id="blankSheet"'):],
+                hasMatchFailure=(root/'deepseek/match-failure.json').is_file())
+
+def rename(ident,title):
+    title=title.strip()
+    if not 0<len(title)<=60:raise ValueError('请填写试卷名，最多 60 字。')
+    group=read(get_root(ident)/'page.json')['group']
+    for p in catalog():
+        if p['group']==group:set_meta(get_root(p['id']),title=title)
+    return dict(id=ident)

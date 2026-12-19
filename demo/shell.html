@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self' about: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>拾题 · 家庭错题本</title>
+<style>@STYLE@</style>
+</head>
+<body>
+<template id="heroArt">@ART@</template>
+<template id="avatarArt"><svg viewBox="0 0 44 44" aria-hidden="true">
+<circle cx="22" cy="22" r="22" fill="#e6e2ff"/>
+<clipPath id="hair"><circle cx="22" cy="22" r="22"/></clipPath>
+<g clip-path="url(#hair)">
+<path d="M7 46c2-17 28-17 30 0" fill="#6a5cf4"/>
+<path d="M17 33q5 10 10 0" fill="#fff" stroke="white" stroke-width="2"/>
+<circle cx="8" cy="24" r="3" fill="#ffbc9a"/><circle cx="36" cy="24" r="3" fill="#ffbc9a"/>
+<rect x="9" y="8" width="26" height="27" rx="12" fill="#ffdbb4"/>
+<path d="M8 23Q2 7 18 6C18 4 22 2 26 4L24 6Q39 7 36 24Q31 20 30 15Q23 20 17 17L20 14Q16 18 12 18L10 24" fill="#483536"/>
+<g fill="#443035"><ellipse cx="16.5" cy="23" rx="1.4" ry="1.9"/><ellipse cx="27.5" cy="23" rx="1.4" ry="1.9"/></g>
+<path d="M19 28q3 3.6 6 0" stroke="#af5545" stroke-width="1.6" stroke-linecap="round" fill="none"/>
+<path d="M13 27h2m14 0h2" stroke="#f8a48d" stroke-width="3" stroke-linecap="round"/>
+</g></svg></template>
+<div id="app">
+<aside id="rail"></aside>
+<div id="wrap"><header id="top"></header><main id="view"></main></div>
+</div>
+<div id="layer"></div><div id="toast" role="status"></div>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true" id="defs"></svg>
+<div id="prints"></div>
+<script>
+'use strict';
+@DATA@
+@CODE@
+</script>
+</body></html>

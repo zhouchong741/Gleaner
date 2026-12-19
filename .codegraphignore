@@ -1,0 +1,6 @@
+data/
+output/
+tmp/
+.shiti-migrate-*/
+拾题-Demo.html
+*.app/

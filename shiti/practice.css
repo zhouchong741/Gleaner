@@ -1,0 +1,51 @@
+/* Same pair of actions in every output surface. */
+.btn.output-pdf{background:#f0edff;color:#5842d1;border-color:#dfd9ff}
+.btn.output-pdf:hover:not(:disabled){background:#e8e3ff;border-color:#cfc5fe;color:#513ac8}
+.btn.output-pdf,.btn.output-print{min-width:114px;gap:8px;font-weight:590;height:39px;white-space:nowrap}
+.output-info,.output-scope{font-size:13px;color:#646a84;white-space:nowrap;font-variant-numeric:tabular-nums}
+.output-scope{margin-right:6px}
+.dialog.practice-preview{width:850px;max-height:calc(100dvh - 50px)}
+.practice-preview .modhead{padding:12px 22px}
+.practice-preview .modbody{background:#eff0f6;padding:20px 28px;overscroll-behavior:contain}
+.practice-preview .modbody .sheets{margin:0 auto;max-width:730px}
+.practice-preview .modbody .sheet-page{border-radius:4px;overflow:hidden}
+.practice-preview .modbody .sheet-paper{aspect-ratio:210/297}
+.practice-preview .modfoot{align-items:center;gap:10px;justify-content:flex-start;padding:14px 20px}
+.practice-preview .modfoot .output-info{margin-left:auto;margin-right:10px}
+.practice-preview .report-details{padding:6px}
+.practice-preview .original-card{background:white}
+.practice-preview .practice-warning{max-width:730px;color:#935609;background:#fff6e6;margin:0 auto 14px;padding:10px 14px;border-radius:9px;font-size:14px}
+.practice-preview [hidden]{display:none!important}
+.paper-output,.exam-title>.row+.row,.book .lead>.row,.quiz .lead>.row{gap:9px;flex-wrap:wrap}
+.proof-actions .output-scope{height:35px}
+.proof-actions .output-pdf,.proof-actions .output-print{height:36px}
+@container (max-width:1080px){
+ .proof-actions .scope-detail{display:none}
+ .proof-actions .output-pdf,.proof-actions .output-print{min-width:100px;padding-inline:10px;font-size:13px;gap:5px}
+}
+@container (max-width:920px){
+ .exam-editor-bar :is(.source-button,.retry-match).btn{width:34px;padding:0;gap:0;font-size:0}
+ .proof-actions .output-scope{margin-right:0}
+}
+@container (max-width:700px){
+ .proof-actions .output-pdf,.proof-actions .output-print{min-width:0;padding-inline:9px}
+ .proof-actions>.btn svg{display:none}
+ .exam-editor-bar .source-button.btn svg{display:block}
+}
+.exam-card .exam-film{margin-bottom:0}
+.book .lead,.quiz .lead{flex-wrap:wrap}
+.quiz .lead,.book .lead{position:sticky;top:0;z-index:4;background:#f6f7fb;padding:12px 0;margin-block:-12px}
+@media (max-width:1120px){
+ .paper-output>.btn,.quiz .lead .row>.btn,.book .lead .row>.btn{min-width:100px;padding-inline:10px;font-size:13px}
+ .page-switch .link{margin:0}
+}
+@media (max-width:760px){
+ .practice-preview .modbody{padding:14px}
+ .practice-preview .modfoot{padding:12px;gap:8px}
+ .practice-preview .modfoot .output-info{width:100%;order:-1;margin-right:0;text-align:right}
+ .practice-preview .modfoot .more-actions{margin-right:auto}
+ .practice-preview .modfoot>.btn{min-width:0;padding-inline:10px}
+}
+
+body:has(.practice-preview) #toast{bottom:116px}
+.practice-preview .modfoot .more-list{transform-origin:bottom left}

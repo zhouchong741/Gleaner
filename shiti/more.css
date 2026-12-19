@@ -1,0 +1,42 @@
+.more-actions{display:inline-flex;align-items:center;flex:none}
+.more-actions .more-trigger{
+ color:var(--quiet);padding-inline:11px;gap:6px;background:transparent;
+ border-color:transparent;font-weight:500;box-shadow:none
+}
+.more-trigger>svg{flex:none}
+.more-actions .more-trigger:is(:hover,[aria-expanded=true]){
+ background:var(--hover);border-color:transparent;color:var(--violet)
+}
+.more-list[hidden],.more-list>button[hidden]{display:none!important}
+.more-list{
+ position:fixed;inset:auto;z-index:35;margin:0;padding:6px;
+ width:max-content;min-width:min(184px,100vw - 20px);max-width:min(316px,100vw - 20px);
+ max-height:440px;overflow:auto;overscroll-behavior:contain;
+ border:1px solid #e6e5f1;border-radius:13px;background:white;color:var(--text);
+ box-shadow:0 9px 30px #25204517,0 2px 6px #29245308;
+ text-align:left;user-select:none;-webkit-user-select:none;
+ animation:pick-in .12s ease-out;transform-origin:top right
+}
+.more-list.more-above{transform-origin:bottom right}
+.more-list>hr{border:0;border-top:1px solid var(--line);margin:5px 6px}
+.more-list>hr:is(:first-child,:last-child),.more-list>hr+hr{display:none}
+.more-actions .more-list>button.btn{
+ display:flex;align-items:center;justify-content:flex-start;gap:10px;
+ width:100%;margin:0;padding:8px 11px;height:auto;min-height:36px;
+ color:var(--text);background:transparent;border:0;border-radius:8px;box-shadow:none;
+ font-size:14px;line-height:20px;font-weight:500;text-align:left;
+ white-space:normal;overflow-wrap:anywhere;transition:background-color .1s,color .1s
+}
+.more-list>button .icon{height:17px;width:17px}
+.more-list .source-button .tag{margin-left:auto;font-size:11px;padding:2px 6px;line-height:16px}
+.more-list:has(>button>.icon)>button:not(:has(>.icon))::before{content:"";flex:none;width:17px}
+.more-actions .more-list>button.btn:is(:hover,:focus-visible,[aria-pressed=true]):not(:disabled){
+ color:var(--violet);background:var(--hover);box-shadow:none
+}
+.more-list>button:focus-visible{outline:2px solid #afa1fd;outline-offset:-2px}
+.more-actions .more-list>button.btn:is(.paper-remove,.danger,.trash-confirm,[data-do=removePdf]){color:#bf3343}
+.more-actions .more-list>button.btn:is(.paper-remove,.danger,.trash-confirm,[data-do=removePdf]):is(:hover,:focus-visible):not(:disabled){
+ color:#a32132;background:#fff1f2
+}
+@media(prefers-reduced-motion:reduce){.more-list{animation:none}}
+@media print{.more-actions{display:none!important}}

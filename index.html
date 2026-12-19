@@ -1,0 +1,851 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:,"><title>拾题 · 错题工作台</title>
+<link rel="stylesheet" href="demo/scrollbars.css">
+<script defer src="demo/scrollbars.js"></script>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#21263a;--muted:#697287;--rule:#e5e7ef;--main:#5b50dc;--light:#efeeff;--side:354px;--good:#108367}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:white;color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;background:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0 11px;height:36px;border-radius:8px;border:0;white-space:nowrap;font-weight:500;transition:background .14s,color .14s,box-shadow .14s}
+button:not(:disabled):hover{background:#f0f1f7;color:#3933aa}
+button:disabled{cursor:default;opacity:.34}
+button:focus-visible,[tabindex]:focus-visible{outline:3px solid #b1aaff;outline-offset:1px}
+[hidden]{display:none!important}
+.ic{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:middle}
+.icon{width:34px;padding:0;flex-shrink:0;color:#545e72}
+.row{display:flex;align-items:center}
+.spacer{flex:1}
+.sep{display:inline-block;width:1px;height:20px;background:var(--rule);margin:0 8px;flex:none}
+.subtle{color:var(--muted);font-size:13px}
+.primary{background:var(--main);color:white;padding:0 17px;height:39px;box-shadow:0 2px 4px #3f339b19}
+.primary:not(:disabled):hover{background:#493ecb;color:white}
+.secondary{border:1px solid var(--rule);background:white}
+header{flex:none;display:flex;align-items:center;border-bottom:1px solid var(--rule);height:68px;padding:0 24px;gap:9px}
+.brand{gap:9px;letter-spacing:1px;font-size:21px;font-weight:750;white-space:nowrap}
+.brand svg{width:34px;height:34px}
+header .sep{margin:0 12px;height:24px}
+header h1{font-size:16px;font-weight:600;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.demo{background:#f1f3f8;color:#687188;padding:2px 8px;font-size:12px;border-radius:6px;white-space:nowrap}
+header button:not(.primary){color:#535b70}
+main{display:flex;flex:1;min-height:0}
+.editor{min-width:0;display:flex;flex:1;flex-direction:column}
+.toolbar{flex:none;min-height:60px;padding:10px 21px;border-bottom:1px solid var(--rule);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.segment{background:#f2f3f7;border-radius:9px;padding:3px;gap:1px}
+.segment button{height:30px;font-size:13px;padding:0 12px;color:var(--muted);border-radius:7px}
+.segment button.on{color:#262a42;box-shadow:0 1px 4px #2024441c;background:white;font-weight:600}
+.tools{gap:3px}
+.tools button{color:#464e64}
+.tools button.on,.tools button.on:hover{color:var(--main);background:var(--light);font-weight:600}
+.zoom .scale{font-size:13px;min-width:49px;padding:0 4px;font-variant-numeric:tabular-nums}
+.zoom .ic{width:17px}
+.canvas{flex:1;min-height:0;position:relative;overflow:hidden;background-color:#f0f2f7;background-image:radial-gradient(#dadde7 .82px,transparent .9px);background-size:16px 16px}
+#scroll{height:100%;overflow:auto;overscroll-behavior:contain}
+#desk{width:max-content;min-width:100%;padding:26px 28px 96px}
+#paper{margin:0 auto;background:white;box-shadow:0 3px 13px #22274713,0 0 0 1px #3037530b;border-radius:2px;position:relative;user-select:none;-webkit-user-select:none;touch-action:none;outline:none}
+#pageArt,#layer{position:absolute;top:0;left:0;width:100%;height:100%}
+#layer{overflow:visible}
+#layer text{pointer-events:none}
+#layer .box{cursor:move}
+#layer.draw,#layer.draw *{cursor:crosshair}
+#layer .box:hover{fill-opacity:.14}
+#layer .control{fill:white;stroke-width:1.7;vector-effect:non-scaling-stroke}
+#layer .badge{font-family:-apple-system,sans-serif;font-size:14px;font-weight:650;fill:white;text-anchor:middle}
+#float{position:absolute;display:flex;gap:2px;padding:4px;border:1px solid var(--rule);box-shadow:0 4px 14px #20254124;background:white;border-radius:10px;align-items:center;z-index:3}
+#float button{font-size:13px;height:30px;padding:0 8px}
+#float .ic{width:16px}
+#float .yes{color:var(--good)}
+#float .danger,.remove:hover{color:#ca404d}
+#float .sep{margin:0 2px}
+#lassoMode{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:white;border:1px solid var(--rule);box-shadow:0 3px 16px #2025411f;z-index:5;padding:4px;border-radius:12px;display:flex}
+#lassoMode button.on{background:var(--light);color:var(--main)}
+.hint{min-height:39px;border-top:1px solid var(--rule);color:var(--muted);font-size:12px;gap:7px;padding:6px 20px;flex:none}
+.hint .ic{width:15px;height:15px}
+.hint .pg{white-space:nowrap;font-variant-numeric:tabular-nums}
+aside{width:var(--side);display:flex;flex-direction:column;border-left:1px solid var(--rule);min-height:0}
+.asideHeader{padding:22px 20px 17px}
+h2,h3,p{margin:0}
+h2{font-size:18px;letter-spacing:.1px}
+.count{font-size:13px;color:var(--main);padding:1px 8px;background:var(--light);border-radius:7px;font-weight:600;margin-left:8px}
+.asideHeader button{height:28px;color:var(--main);font-size:13px;padding:0 4px}
+.asideHeader button .ic{width:17px}
+.stats{margin-top:11px;gap:6px;font-size:13px;color:var(--muted)}
+.stats b{color:var(--ink);font-weight:600}
+.stats .ic{color:var(--main);width:16px}
+.stats .pip{width:3px;height:3px;background:#afb5c2;border-radius:50%;margin:0 3px}
+#cards{min-height:0;overflow:auto;flex:1;overscroll-behavior:contain;padding:2px 18px 16px}
+.card{border:1px solid #e0e3ec;border-radius:12px;padding:10px 12px;cursor:pointer;margin-bottom:12px;background:white;box-shadow:0 2px 4px #182e4c04}
+.card:hover{border-color:#b5afe9}
+.card.active{border-color:var(--main);box-shadow:0 0 0 1px var(--main),0 2px 9px #5b50dc0f}
+.card .info{display:flex;align-items:center;gap:8px}
+.num{border-radius:7px;color:var(--tone);background:var(--wash);width:23px;height:23px;display:grid;place-items:center;font-size:13px;font-weight:650}
+.card strong{font-size:14px;font-weight:600}
+.tag{display:inline-flex;gap:3px;align-items:center;color:var(--tone);font-size:11px;background:var(--wash);border-radius:5px;padding:2px 6px;white-space:nowrap}
+.tag .ic{width:13px;height:13px}
+.card button{width:27px;height:28px;border-radius:6px;color:#8790a3}
+.card .ic{flex:none}
+.card .remove .ic{width:16px;height:16px}
+.card .toggle{color:#969eb1;margin-left:-5px}
+.card .toggle:hover,.card .toggle.done{color:var(--good);background:#e9f9f2}
+.remove:not(:disabled):hover{color:#c93952;background:#fff1f1}
+.cut{margin:8px 0 1px;min-height:50px;display:flex;align-items:center;overflow:hidden;justify-content:flex-start}
+.cut svg{max-width:100%;display:block;flex:none;height:auto;max-height:86px}
+.empty{padding:35px 16px;color:var(--muted);font-size:14px;text-align:center}
+.empty button{margin:14px auto}
+.bottom{padding:16px 21px 20px;border-top:1px solid var(--rule);box-shadow:0 -4px 16px #33375904}
+.progress{height:5px;border-radius:6px;background:#ebedf4;overflow:hidden;flex:1}
+#bar{height:100%;background:var(--good);transition:width .2s}
+#progressText{font-size:13px;white-space:nowrap;margin-right:12px}
+.bottom .primary{width:100%;height:43px;margin-top:15px;font-size:15px}
+#toast{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);background:#22263cf5;color:white;z-index:12;max-width:90vw;padding:10px 17px;box-shadow:0 4px 18px #18203722;border-radius:10px;font-size:13px;pointer-events:none}
+dialog{border:0;border-radius:18px;padding:0;color:var(--ink);max-width:94vw;max-height:92dvh;box-shadow:0 22px 80px #15183633}
+dialog::backdrop{background:#181c3266;backdrop-filter:blur(3px)}
+.dialogTop{padding:18px 24px;border-bottom:1px solid var(--rule);gap:10px;flex-wrap:wrap}
+.help{width:510px}
+.guide{padding:18px 24px 24px;display:grid;gap:15px;line-height:1.7;color:#515870}
+.guide b{color:var(--ink)}
+.guide .sample{padding:13px 15px;border-radius:10px;background:#f4f3ff;color:#49409f}
+#preview{width:850px;overflow:hidden}
+#preview[open]{display:flex;flex-direction:column}
+#review{overflow:auto;min-height:0;background:#eef0f6;padding:22px}
+.previewPage{background:white;color:#151515;padding:6%;max-width:730px;margin:auto;box-shadow:0 1px 8px #22284114;min-height:60vh;font-family:"Songti SC",serif}
+.previewPage h2{font-size:23px;text-align:center;letter-spacing:2px}
+.previewPage .student{text-align:center;margin:12px 0 18px;font-size:14px}
+.previewItem{border-top:1px dashed #ddd;break-inside:avoid;padding:14px 0;min-height:105px}
+.previewItem svg{display:block;max-width:100%;height:auto}
+.previewItem small{font:500 12px sans-serif;color:#686e79}
+.dialogFoot{gap:10px;padding:15px 24px;border-top:1px solid var(--rule);flex-wrap:wrap}
+#onlyPanel{font-size:14px;gap:6px;white-space:nowrap}
+input{accent-color:var(--main)}
+#busy{position:absolute;inset:0;background:#ffffff72;pointer-events:none;z-index:7}
+#busy:before{display:block;content:'';position:absolute;left:0;right:0;height:2px;background:#6f5cf6;box-shadow:0 -18px 46px 10px #7564fb77;animation:scan .8s ease-in-out forwards}
+@keyframes scan{from{top:0}to{top:100%}}
+#busy span{position:absolute;top:45%;left:50%;transform:translate(-50%,-50%);padding:10px 18px;color:#4639bf;background:white;box-shadow:0 5px 24px #34385024;border-radius:24px;white-space:nowrap}
+#mobileList{display:none}
+@media(min-width:1500px){:root{--side:382px}}
+@media(max-width:1200px){:root{--side:324px}.toolbar{padding:9px 12px}.toolbar button{padding:0 8px}.toolbar .icon{width:30px;padding:0}.tools{gap:0}.toolbar .sep{margin:0 4px}#cards{padding-left:14px;padding-right:14px}.card .info{gap:6px}}
+@media(max-width:1050px){.tools button span{display:none}.tools button{width:37px}.toolbar{gap:4px}.brand{font-size:19px}.zoom .sep{display:none}.zoom .scale{min-width:42px}.segment button{padding:0 7px}#desk{padding:20px 16px 90px}.toolbar .sep{margin:0 3px}}
+@media(max-width:900px){
+:root{--side:min(355px,96vw)}
+aside{position:fixed;right:0;bottom:0;top:62px;z-index:9;background:white;box-shadow:-12px 0 40px #2325421c;display:none}
+aside.open{display:flex}
+header{height:62px;padding:0 13px;gap:6px}header .sep{margin:0 5px}header .optional{display:none}
+#mobileList{display:flex}
+.tools button span{display:inline}.tools button{width:auto}
+}
+@media(max-width:660px){
+header h1,header .sep,.demo{display:none}.brand{margin-right:auto;font-size:18px}.brand svg{width:29px;height:29px}header button{padding:0 8px}
+.toolbar{padding:6px 10px 4px;gap:5px;min-height:0}.tools{order:3;justify-content:space-between;width:100%}
+.segment button{padding:0 10px}.toolbar .icon{width:34px}
+#desk{padding:16px 8px 84px}.hint{padding:7px 12px}.hint .pg{display:none}
+#review{padding:8px}.dialogTop,.dialogFoot{padding:12px 14px}.dialogTop h2{font-size:16px}
+#float button{padding:0 6px}#toast{bottom:40px;width:max-content}
+}
+@media(max-width:380px){
+header{padding:0 7px;gap:2px}.brand{gap:5px;font-size:16px}.brand svg{width:24px}
+header button{padding:0 6px;font-size:13px}.tools button{gap:3px;padding:0 5px}
+.toolbar .icon{width:28px}.toolbar .sep{margin:0}
+.card .info{gap:4px}.card{padding:9px}.card strong{font-size:13px}
+.dialogFoot{padding:10px}.dialogFoot .subtle{width:100%}
+#float button{gap:3px;padding:0 4px}
+}
+@media print{
+body{height:auto;display:block;overflow:visible}
+body>header,main,#toast,#help,#preview .dialogTop,.dialogFoot{display:none!important}
+#preview[open],#review,.previewPage{background:white;display:block;position:static;max-height:none;overflow:visible;max-width:none;width:100%;padding:0;box-shadow:none;margin:0;border-radius:0}
+dialog::backdrop{display:none}
+@page{size:A4;margin:14mm}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="art"></defs></svg>
+<header>
+  <div class="row brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#5b50dc"/><path d="M9 9h16a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H9z" fill="#bcb6ff" transform="rotate(11 18 18)"/><rect x="8" y="6.5" width="18" height="22" rx="3" fill="white" transform="rotate(-8 17 18)"/><path d="m12 14 9-1.3M13 19l3.5 2.5 6-6" fill="none" stroke="#5b50dc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>拾题</div>
+  <i class="sep"></i><h1>四年级数学单元练习</h1><span class="demo">示例试卷</span>
+  <div class="spacer"></div>
+  <button id="helpBtn" title="使用帮助" aria-label="使用帮助"><i data-i="help"></i><span class="optional">使用帮助</span></button>
+  <button id="reset" title="用模拟识别结果重置示例，可撤销" aria-label="重新识别"><i data-i="reset"></i><span class="optional">重新识别</span></button>
+  <button id="mobileList" class="secondary">清单</button>
+  <button id="previewBtn" class="primary"><i data-i="book"></i><span>预览复习卷</span></button>
+</header>
+<main>
+ <section class="editor" aria-label="试卷编辑">
+  <div class="toolbar">
+    <div class="row segment"><button id="marked" class="on">批改卷</button><button id="blank">空白卷</button></div>
+    <div class="row tools">
+      <button data-tool="move" title="选择和移动 (V)"><i data-i="pointer"></i><span>选择</span></button>
+      <button data-tool="rect" title="矩形框选 (R)"><i data-i="rect"></i><span>框选</span></button>
+      <button data-tool="lasso" title="自由圈选 (L)"><i data-i="lasso"></i><span>圈选</span></button>
+      <i class="sep"></i>
+      <button class="icon" id="undo" title="撤销 (⌘Z)" aria-label="撤销"><i data-i="undo"></i></button>
+      <button class="icon" id="redo" title="重做 (⇧⌘Z)" aria-label="重做"><i data-i="redo"></i></button>
+      <button class="icon remove" id="delete" title="移除选区 (Delete)" aria-label="移除选区"><i data-i="trash"></i></button>
+    </div>
+    <div class="row zoom">
+      <button class="icon" id="minus" title="缩小" aria-label="缩小"><i data-i="minus"></i></button>
+      <button id="scale" class="scale" title="恢复到 100%"></button>
+      <button class="icon" id="plus" title="放大" aria-label="放大"><i data-i="plus"></i></button>
+      <i class="sep"></i><button class="icon" id="fit" title="适应宽度" aria-label="适应宽度"><i data-i="fit"></i></button>
+    </div>
+  </div>
+  <div class="canvas">
+   <div id="scroll">
+    <div id="desk">
+     <div id="paper">
+      <svg id="pageArt" viewBox="0 0 900 1273" aria-label="小学数学模拟批改试卷"><use href="#markedSheet"/></svg>
+      <svg id="layer" viewBox="0 0 900 1273"></svg>
+      <div id="float" hidden>
+       <button class="yes" id="confirm"></button><i class="sep"></i>
+       <button id="redraw" title="按新的手绘轮廓替换此选区"><i data-i="lasso"></i>重圈</button>
+       <button id="align" title="按示例题目边界自动补全"><i data-i="fit"></i>贴合题目</button>
+       <button id="remove" class="danger" title="移除这道题" aria-label="移除这道题"><i data-i="trash"></i></button>
+      </div>
+     </div>
+    </div>
+   </div>
+   <div id="lassoMode" hidden><button id="smart" title="圈住红叉或部分题干，补全整题"><i data-i="stars"></i>智能补全</button><button id="exact">精确轮廓</button><button id="cancelRedraw" hidden>取消重圈</button></div>
+   <div id="busy" hidden><span>正在模拟 AI 选题…</span></div>
+  </div>
+  <div class="row hint"><i data-i="bulb"></i><span id="tip"></span><span class="spacer"></span><span class="pg">第 1 / 1 页</span></div>
+ </section>
+ <aside aria-label="错题清单">
+  <div class="asideHeader">
+   <div class="row"><h2>错题清单</h2><span class="count" id="count"></span><span class="spacer"></span><button id="all"><i data-i="checks"></i>全部确认</button></div>
+   <div class="stats row" id="stats"></div>
+  </div>
+  <div id="cards"></div>
+  <div class="bottom">
+   <div class="row"><span id="progressText"></span><div class="progress"><div id="bar"></div></div></div>
+   <button id="finish" class="primary"></button>
+  </div>
+ </aside>
+</main>
+<div id="toast" role="status" hidden></div>
+<dialog id="help" class="help">
+ <div class="dialogTop row"><h2>试试人工校对</h2><div class="spacer"></div><button class="icon close" aria-label="关闭"><i data-i="close"></i></button></div>
+ <div class="guide">
+  <div class="sample">本示例使用预设的 AI 选题结果和同版空白卷。编辑只在当前页面生效，不会上传数据。点「重新识别」可重置示例。</div>
+  <p><b>移除误选</b>　口算第 6 小题是红勾。点橙色框，再点垃圾桶或按 Delete。</p>
+  <p><b>补上漏题</b>　按 L 进入圈选，绕填空第 1 小题的红叉画一圈。智能补全会匹配示例卷上对应的小题。精确轮廓则按笔迹裁剪。</p>
+  <p><b>修正范围</b>　口算第 4 小题左侧不完整。选中后拖动边框上的白点，或点「贴合题目」。点「重圈」可用新的手绘轮廓替换原选区。按 R 可框选新题。</p>
+  <p><b>确认与重练</b>　点击清单的圆勾逐题确认。修改后需再次确认。预览默认收录全部选区，也可只看已确认的题。</p>
+  <p class="subtle">V 选择　Esc 取消　方向键微调　⌘Z 撤销　⇧⌘Z 重做<br>鼠标滚轮翻页，⌘ / Ctrl + 滚轮缩放，空格拖动卷面。</p>
+ </div>
+</dialog>
+<dialog id="preview">
+ <div class="dialogTop row"><h2>复习卷预览</h2><span id="preCount" class="count"></span><div class="spacer"></div><label id="onlyPanel" class="row"><input id="only" type="checkbox">仅已确认</label><button class="icon close" aria-label="关闭预览"><i data-i="close"></i></button></div>
+ <div id="review"></div>
+ <div class="dialogFoot row"><span class="subtle" id="preStatus"></span><div class="spacer"></div><button class="secondary close">继续编辑</button><button class="primary" id="print"><i data-i="print"></i>打印 / 存为 PDF</button></div>
+</dialog>
+<template id="source"><svg xmlns="http://www.w3.org/2000/svg" width="900" height="1273" viewBox="0 0 900 1273" role="img" aria-label="四年级数学单元练习，模拟批改卷">
+  <rect width="900" height="1273" fill="#fff"/>
+  <g fill="#262626" font-family="'Songti SC','STSong','SimSun','Noto Serif CJK SC',serif">
+    <text x="450" y="66" font-size="32" font-weight="bold" letter-spacing="3" text-anchor="middle">四年级数学单元练习</text>
+    <g fill="#464646" font-size="18">
+      <text x="145" y="110">班级</text><text x="355" y="110">姓名</text><text x="565" y="110">日期</text>
+      <path d="M191 112h134M401 112h134M611 112h134" fill="none" stroke="#606060" stroke-width="1.1"/>
+    </g>
+    <g font-size="23" font-weight="bold">
+      <text x="59" y="164">一、直接写出得数。</text>
+      <text x="59" y="391">二、填空题。</text>
+      <text x="59" y="697">三、解决问题。</text>
+    </g>
+    <g font-family="'Times New Roman','Nimbus Roman',serif">
+      <g font-size="20">
+        <text x="64" y="223">(1)</text><text x="340" y="223">(2)</text><text x="616" y="223">(3)</text>
+        <text x="64" y="309">(4)</text><text x="340" y="309">(5)</text><text x="616" y="309">(6)</text>
+      </g>
+      <g font-size="25">
+        <text x="100" y="224">125 × 8 =</text><text x="376" y="224">36 × 25 =</text><text x="652" y="224">560 ÷ 7 =</text>
+        <text x="100" y="310">720 ÷ 90 =</text><text x="376" y="310">24 × 5 =</text><text x="652" y="310">63 ÷ 9 =</text>
+      </g>
+      <g font-size="23">
+        <text x="65" y="451">1.</text><text x="65" y="535">2.</text><text x="65" y="619">3.</text>
+        <text x="65" y="753">1.</text><text x="65" y="1003">2.</text>
+      </g>
+    </g>
+    <g font-size="21">
+      <text x="95" y="451">一个长方形长 8 厘米，宽 3 厘米，它的面积是</text>
+      <text x="536" y="451">（</text><text x="624" y="451">）平方厘米。</text>
+      <text x="95" y="535">由 6 个万、3 个百和 5 个一组成的数是</text>
+      <text x="455" y="535">（</text><text x="582" y="535">）。</text>
+      <text x="95" y="619">3 公顷 =</text><text x="180" y="619">（</text><text x="286" y="619">）平方米，</text>
+      <text x="404" y="619">4 平方千米 =</text><text x="535" y="619">（</text><text x="640" y="619">）公顷。</text>
+      <text x="95" y="753">小明骑自行车去学校，每分钟行 180 米，</text>
+      <text x="95" y="790">15 分钟到达。小明家到学校有多少米？</text>
+      <text x="95" y="1003">学校有一块长方形菜地，一部分种了</text>
+      <text x="95" y="1040">青菜，剩下的种萝卜。种萝卜的面积</text>
+      <text x="95" y="1077">是多少平方米？</text>
+    </g>
+    <!-- 线描插图保留在印刷层。 -->
+    <g transform="translate(531 755)" stroke="#343434" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <g transform="translate(0 15)">
+        <path fill="#eee" d="M44 17V2h9v23"/>
+        <path d="M7 30v38h50V30"/>
+        <path fill="#e9e9e9" d="M0 29 32 2 64 29l-4 5L32 11 4 34Z"/>
+        <path d="M17 68V45h14v23M36 45h13v13H36zM42.5 45v13M36 51.5h13M28 56v1M0 68h65"/>
+        <circle cx="32" cy="30" r="5.5"/>
+      </g>
+      <g transform="translate(224 0)">
+        <path d="M2 83h74M6 82V39h19M51 39h21v43M23 82V30h30v52M24 30h28L38 19zM38 19V1"/>
+        <path fill="#dedede" d="M38 1q5-3 10 0t11 0v11q-6 3-11 0t-10 0Z"/>
+        <path d="M30 82V63h16v19M38 63v19M6 58h17M53 58h19M12 45h5v7h-5zM12 65h5v8h-5zM59 45h6v7h-6zM59 65h6v8h-6z"/>
+        <circle cx="38" cy="45" r="8"/>
+        <path d="M38 40v5l3 2"/>
+      </g>
+      <g transform="translate(110 35)" stroke-width="2.2">
+        <circle cx="14" cy="34" r="13.5"/><circle cx="63" cy="34" r="13.5"/>
+        <path d="m14 34 14-21 9 21H14l23 0 16-22-25 1-3-7M20 6h10M63 34 51 4l7-1M36 34l4 5h5"/>
+      </g>
+      <path d="M86 68H74m16-10H74m11-10h-6m113 16h20m-7-6 7 6-7 6"/>
+      <g font-size="17" text-anchor="middle" fill="#313131" stroke="none"><text x="33" y="108">小明家</text><text x="261" y="108">学校</text></g>
+    </g>
+    <g transform="translate(551 1023)">
+      <g stroke="#393939" fill="none" stroke-width="1.65">
+        <path fill="#f1f1f1" d="M0 0h83v88H0Z"/>
+        <path d="M0 0h220v88H0Z"/>
+        <path stroke-width="1.15" d="M0 -6v-18m220 18v-18M0 -15h79m62 0h79m-212-4-8 4 8 4m204-8 8 4-8 4M0 96v18m83-18v18M0 105h19m45 0H83m-76-4-7 4 7 4m69-8 7 4-7 4"/>
+      </g>
+      <g text-anchor="middle" font-size="18">
+        <text x="42" y="51">青菜</text><text x="152" y="51">萝卜</text>
+        <text x="110" y="-9">24 米</text><text x="42" y="112">9 米</text><text x="249" y="51">8 米</text>
+      </g>
+    </g>
+    <text x="450" y="1237" font-size="16" fill="#606060" text-anchor="middle">第 1 页　共 1 页</text>
+  </g>
+  <!-- 铅笔笔迹 -->
+  <g class="ink" fill="none" stroke="#53565a" opacity=".86" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(204 201) rotate(-3)" d="m0 6 7-6-2 23M18 1c-7-2-13 22-6 23S27 0 18 1M31 2c-7-1-13 22-6 22s13-24 6-22M44 1c-7 0-12 22-6 22S51 2 44 1"/>
+    <path transform="translate(482 201) rotate(-4)" d="M8 11C1 7 1-1 9 0S17 7 7 12C-4 18 1 26 9 23S14 16 8 11M25 2C18 1 12 24 20 24s11-23 5-22m13 0c-6 1-12 23-5 23s12-24 5-23"/>
+    <path transform="translate(756 201) rotate(-4)" d="M9 11C-1 4 6-2 12 1s1 9-5 12-9 12 0 11 11-8 2-13m15-9c-6-1-13 21-5 22S31 4 24 2"/>
+    <path transform="translate(219 286) rotate(-3)" d="M7 11C1 7 3-1 10 0s6 8-1 11c-9 4-13 13-3 13s9-9 1-13M24 0c-7 0-12 24-5 24s12-23 5-24"/>
+    <path transform="translate(469 288) rotate(-6)" d="m0 6 7-5-3 22M14 7c2-8 13-9 10 0-2 6-10 11-14 16l15-1M36 1c-7 1-14 24-6 24S43 0 36 1"/>
+    <path transform="translate(749 285) rotate(3)" d="m0 4 17-2Q9 13 5 25"/>
+    <path transform="translate(570 429) rotate(-3)" d="M1 6C5-2 17-4 14 6c-2 7-11 12-15 18l17-1M21 7C24-2 35 0 33 7S22 19 19 24l16 1"/>
+    <path transform="translate(484 514) rotate(-4)" d="M14 0C7 3-2 17 3 23s13-2 11-8-9-4-12 1M26 1c-6 0-12 22-5 22s12-22 5-22M34 6q7-6 11-3t-8 11q13-2 8 6t-14 1M57 3c-7 0-11 22-5 22s12-21 5-22M77 4 66 4l-3 10c9-6 15-1 11 7s-12 4-13 1"/>
+    <path transform="translate(216 598) rotate(-3)" d="M2 4q7-6 12-2t-8 10c7-2 10 3 7 8s-12 5-13 0M25 1c-8 1-12 23-5 23S32 0 25 1M39 2c-7 0-12 22-5 22s12-22 5-22M52 3c-6-1-12 21-6 21S59 3 52 3"/>
+    <path transform="translate(573 597) rotate(-2)" d="M10 0 0 15l15-1M12 6 8 25M25 1c-6 0-13 22-6 23S32 1 25 1M38 0c-6 0-12 22-5 23S45 0 38 0"/>
+    <g transform="translate(121 842) rotate(-2) scale(1.19)">
+      <path d="m0 5 6-5-3 23M19 11C13 5 14-1 22 0s5 7-4 12-12 13-2 12 11-8 3-13M37 2c-7 0-13 22-6 22S44 1 37 2M50 6l12 15M64 6 49 20M75 7l7-5-3 21M103 3 91 4l-2 9c8-5 14 0 10 7s-10 6-13 2M113 11l18-1M112 17l18-1"/>
+      <path d="M143 9c1-6 12-10 13-3s-11 14-15 19l15-1M162 5l15-1-11 21M190 3c-8 0-13 22-6 23s12-23 6-23M211 0c-9 6-13 21-7 31M249 1c6 8 3 21-6 30"/>
+      <path d="m217 5 5 5m15-6-6 6m-18 6 26-3m-11-12-4 28m2-16-15 14m15-13q5 7 12 12"/>
+    </g>
+    <g transform="translate(109 1111) rotate(-1.7) scale(1.06)">
+      <path d="M10 0C0 7-2 21 3 30M17 9C21-1 33 1 30 8s-12 11-16 17l16-2M45 3 34 17l16-1M47 6l-5 21M58 13l17-2M83 24c10-7 14-21 8-22s-13 11-6 13q4 1 8-5M108 0q8 15-4 31M126 7l14 16M142 6l-17 15M160 13c-9-7-5-12 2-11s4 8-5 12-9 13-1 12 12-8 4-13M180 11l18-1M178 18l18-1M211 8l7-5-3 23M224 9c3-9 15-9 13-2s-11 13-16 19l16-1M251 3c-7 0-12 24-5 24s12-23 5-24M273 1q-15 14-7 31M372 0q9 16-4 32"/>
+      <path d="m281 6 20-3m-19 7 4 5m15-6-5 5m-20 7 27-4m-11-12-3 26M321 2l3 5M310 12l25-4m-11 2q-6 13-15 20M320 17l10-1q-3 19-10 11M343 7l5 5m15-7-7 6m-17 7 26-3m-11-12-5 28m4-15-16 14m16-14 12 13"/>
+    </g>
+  </g>
+  <!-- 老师的红笔勾叉 -->
+  <g class="mark" stroke="#d72b35" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".94">
+    <path d="M246 215q9 5 11 14 12-20 32-35"/>
+    <path d="M509 201q18 9 37 32M543 194q-11 19-37 38" stroke-width="3.9"/>
+    <path d="M781 215q9 6 10 14 15-24 42-36"/>
+    <path d="M234 287q18 10 39 34m-3-41q-21 27-43 39" stroke-width="4"/>
+    <path d="M511 300q9 7 11 15 14-21 41-34"/>
+    <path d="M771 300q10 6 14 15 19-24 44-36"/>
+    <path d="M596 429q19 12 37 32m-4-39q-16 21-39 39" stroke-width="3.9"/>
+    <path d="M568 525q10 7 14 18 19-24 46-37"/>
+    <path d="M255 597q19 10 37 32m-4-39q-15 22-39 41" stroke-width="3.9"/>
+    <path d="M320 858q2 2 13 0l20-2" stroke-width="2.7"/>
+    <path d="M402 832q32 19 64 55m-7-67q-18 36-67 67" stroke-width="4.4"/>
+    <path d="M458 1122q16 9 22 26 21-37 71-58" stroke-width="4.2"/>
+  </g>
+</svg>
+</template>
+<script>
+'use strict';
+const questions=[
+  {"id":"1-1","title":"一、第 1 小题","text":"125 × 8 =","x":50,"y":184,"w":248,"h":62,"wrong":false},
+  {"id":"1-2","title":"一、第 2 小题","text":"36 × 25 =","x":326,"y":184,"w":248,"h":62,"wrong":true},
+  {"id":"1-3","title":"一、第 3 小题","text":"560 ÷ 7 =","x":602,"y":184,"w":248,"h":62,"wrong":false},
+  {"id":"1-4","title":"一、第 4 小题","text":"720 ÷ 90 =","x":50,"y":270,"w":248,"h":62,"wrong":true},
+  {"id":"1-5","title":"一、第 5 小题","text":"24 × 5 =","x":326,"y":270,"w":248,"h":62,"wrong":false},
+  {"id":"1-6","title":"一、第 6 小题","text":"63 ÷ 9 =","x":602,"y":270,"w":248,"h":62,"wrong":false},
+  {"id":"2-1","title":"二、第 1 小题","text":"一个长方形长 8 厘米，宽 3 厘米，它的面积是（　　）平方厘米。","x":50,"y":412,"w":800,"h":62,"wrong":true},
+  {"id":"2-2","title":"二、第 2 小题","text":"由 6 个万、3 个百和 5 个一组成的数是（　　　　）。","x":50,"y":496,"w":800,"h":62,"wrong":false},
+  {"id":"2-3","title":"二、第 3 小题","text":"3 公顷 =（　　　）平方米，4 平方千米 =（　　　）公顷。","x":50,"y":580,"w":800,"h":62,"wrong":true},
+  {"id":"3-1","title":"三、第 1 小题","text":"小明骑自行车去学校，每分钟行 180 米，15 分钟到达。小明家到学校有多少米？","x":50,"y":718,"w":800,"h":220,"wrong":true},
+  {"id":"3-2","title":"三、第 2 小题","text":"学校有一块长方形菜地，一部分种了青菜，剩下的种萝卜。种萝卜的面积是多少平方米？","x":50,"y":968,"w":800,"h":220,"wrong":false}
+]
+;
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const paths={
+ help:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M9 9a3 3 0 1 1 4 2.83Q12 12.2 12 14M12 17h.01',
+ reset:'M3 4v6h6 M3 10a9 9 0 1 1 1 7',
+ book:'M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1v15',
+ pointer:'M4 3l16 8-7 2-3 7z',
+ rect:'M3 8V5q0-2 2-2h3 M12 3h1 M17 3h2q2 0 2 2v3 M21 12v1 M21 17v2q0 2-2 2h-2 M12 21h-1 M7 21H5q-2 0-2-2v-2 M3 12v1',
+ lasso:'M6 15C0 12 1 5 9 3.6S24 6 21.5 12Q19.5 17 10 16.4 M10.3 16.4a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0 M10 18q1.5 4 6 3',
+ undo:'m9 5-6 6 6 6 M3 11h11q7 0 7 8',
+ redo:'m15 5 6 6-6 6 M21 11H10q-7 0-7 8',
+ trash:'M3 6h18M9 6V3h6v3 M5 6l1 13q.1 2 2 2h8q2 0 2-2l1-13M10 10v7m4-7v7',
+ plus:'M5 12h14 M12 5v14',minus:'M5 12h14',
+ fit:'M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4M3 12h18m-3-3 3 3-3 3M6 9l-3 3 3 3',
+ bulb:'M9 21h6M9 17q0-2-2-4a7 7 0 1 1 10 0q-2 2-2 4z',
+ stars:'M10 4Q9 12 2 13q7 1 8 9 1-8 8-9-7-1-8-9zM19 2v6m-3-3h6',
+ check:'M5 12l4 4 10-10',checks:'m2 12 5 5 10-10m-6 9 2 2 9-10',
+ circle:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7.8 12l3 3 5.5-6',
+ close:'M6 6l12 12M6 18 18 6',arrow:'M4 12h16m-6-6 6 6-6 6',
+ print:'M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1',
+ warn:'M12 3 2 21h20z M12 10v4m0 3.3v.1',pen:'m4 16 13-13 4 4-13 13-5 1zM14 6l4 4'
+};
+const icon=name=>'<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[name]+'"/></svg>';
+$$('[data-i]').forEach(el=>el.outerHTML=icon(el.dataset.i));
+const source=$('#source').content.querySelector('svg');
+for(const id of ['markedSheet','blankSheet']){
+  const group=document.createElementNS('http://www.w3.org/2000/svg','g');
+  group.id=id;
+  group.innerHTML=source.innerHTML;
+  if(id==='blankSheet') group.querySelectorAll('.ink,.mark').forEach(n=>n.remove());
+  $('#art').append(group);
+}
+const paper=$('#paper'), layer=$('#layer'), scrollBox=$('#scroll'), W=900,H=1273;
+let seq=0, active=null, replacing=null, mode='move', smart=true, blank=false, zoom=1, fit=true, gesture=null, space=false;
+let undoList=[], redoList=[], noticeTimer,boxes=initial();
+function findQ(id){return questions.find(q=>q.id===id)}
+function fromQuestion(id,kind='manual'){
+  const {x,y,w,h}=findQ(id);
+  return {key:++seq,id,x,y,w,h,kind,ok:false};
+}
+function initial(){
+  const picks=['1-2','1-4','1-6','2-3','3-1'].map(id=>fromQuestion(id,id==='1-6'?'uncertain':'ai'));
+  picks[1].x+=47; picks[1].w-=47;
+  return picks;
+}
+const palette={
+ ai:['#6655e7','#f0eefe','AI 预选','stars'],
+ uncertain:['#ce7b0d','#fff4e0','待核对','warn'],
+ manual:['#2474d0','#eaf4ff','人工','pen'],
+ ok:['#0a916c','#e7f8f1','已确认','check']
+};
+const type=b=>palette[b.ok?'ok':b.kind];
+const getBox=key=>boxes.find(b=>b.key===key);
+const selected=()=>getBox(active);
+const clip=(n,a,b)=>Math.max(a,Math.min(b,n));
+const copy=o=>JSON.parse(JSON.stringify(o));
+const frame=b=>[b.x,b.y,b.w,b.h].join(' ');
+const saved=()=>({boxes:copy(boxes),active});
+function title(b){
+  if(!b.id)return b.poly?'自由选区':'矩形选区';
+  const [s,n]=b.id.split('-');return ['','口算','填空','应用'][+s]+' · 第 '+n+' 题';
+}
+function news(text){
+  clearTimeout(noticeTimer);
+  $('#toast').textContent=text;$('#toast').hidden=false;
+  noticeTimer=setTimeout(()=>$('#toast').hidden=true,2100);
+}
+function commit(before=saved()){
+  undoList.push(before);if(undoList.length>90)undoList.shift();redoList=[];
+}
+function restore(stack,other){
+  if(gesture||!stack.length)return;
+  other.push(saved());
+  ({boxes,active}=stack.pop());
+  setMode('move');refresh();
+  if(selected())reveal(selected());
+}
+function sort(){
+  boxes.sort((a,b)=>Math.round(a.y/35)-Math.round(b.y/35)||a.x-b.x);
+}
+function choose(key,fromList=false){
+  active=key;setMode('move');refresh();
+  if(fromList&&selected()){
+    $('aside').classList.remove('open');reveal(selected());
+  }else listFocus();
+}
+function listFocus(){
+  const c=$('.card.active');if(c)c.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+function reveal(b){
+  const scale=paper.clientWidth/W;
+  let r=paper.getBoundingClientRect(),s=scrollBox.getBoundingClientRect();
+  let y=r.top+b.y*scale-s.top,x=r.left+b.x*scale-s.left;
+  if(y<60||y+b.h*scale>s.height-65)scrollBox.scrollTop+=y-Math.max(62,(s.height-b.h*scale)/2);
+  if(x<12||x+b.w*scale>s.width-12)scrollBox.scrollLeft+=x-Math.max(16,(s.width-b.w*scale)/2);
+  locatePopup();
+}
+function remove(key){
+  if(!getBox(key))return;
+  commit();boxes=boxes.filter(b=>b.key!==key);active=null;refresh();news('已移除，可撤销');
+}
+function toggle(key){
+  const b=getBox(key);if(!b)return;
+  commit();b.ok=!b.ok;
+  if(active===key)active=null;
+  refresh();
+}
+function setMode(m,replaceKey=null){
+  mode=m;
+  replacing=replaceKey;
+  $$('.tools [data-tool]').forEach(el=>{
+    const on=el.dataset.tool===mode||(mode==='redraw'&&el.dataset.tool==='lasso');
+    el.classList.toggle('on',on);
+    el.setAttribute('aria-pressed',on);
+  });
+  if(m!=='move')active=null;
+  layer.classList.toggle('draw',m!=='move');
+  $('#lassoMode').hidden=m!=='lasso'&&m!=='redraw';
+  $('#smart').hidden=$('#exact').hidden=m==='redraw';
+  $('#cancelRedraw').hidden=m!=='redraw';
+  $('#smart').classList.toggle('on',smart);$('#exact').classList.toggle('on',!smart);
+  showTip();draw();syncCards();
+}
+function showTip(){
+  $('#tip').textContent= mode==='redraw'?'重新圈出完整题目，松开后替换原选区。按 Esc 取消':
+  mode==='rect'?'拖出矩形截取题目，松开后可调整。Esc 退出框选':
+  mode==='lasso'?(smart?'圈住红叉或题目的一部分，松开后自动补全整题':'沿题目边缘画圈，松开后按实际轮廓裁剪'):
+  active?'拖动选区移动，拖动白点缩放。按 Delete 移除，Esc 取消选择':
+  '点击选框修改范围，用「圈选」补上漏题';
+}
+function switchView(clean){
+  blank=clean;$('#pageArt use').setAttribute('href',clean?'#blankSheet':'#markedSheet');
+  $('#marked').classList.toggle('on',!clean);$('#blank').classList.toggle('on',clean);
+  $('#marked').setAttribute('aria-pressed',!clean);$('#blank').setAttribute('aria-pressed',clean);
+  renderCards();
+}
+// Store freehand paths relative to the bounding box, so a resize preserves the outline.
+function points(b){
+  return b.poly.map(([u,v])=>(b.x+u*b.w)+','+(b.y+v*b.h)).join(' ');
+}
+function crop(b,clean,context){
+  const id=context+b.key;
+  const mask=b.poly?'<defs><clipPath id="'+id+'"><polygon points="'+points(b)+'"/></clipPath></defs>':'';
+  const width=context==='pre'?Math.min(900,b.w)*.8:Math.min(310,b.w*.86);
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" viewBox="'+frame(b)+'" overflow="hidden" aria-label="'+title(b)+'裁剪预览">'+mask+
+  '<use href="#'+(clean?'blankSheet':'markedSheet')+'" '+(mask?'clip-path="url(#'+id+')"':'')+'/></svg>';
+}
+function syncCards(){
+  $$('.card').forEach(el=>el.classList.toggle('active',Number(el.dataset.key)===active));
+  $('#delete').disabled=!selected();
+}
+function renderCards(){
+  const ok=boxes.filter(b=>b.ok).length, n=boxes.length, uncertain=boxes.filter(b=>!b.ok&&b.kind==='uncertain').length;
+  $('#count').textContent=n;
+  $('#mobileList').textContent='清单 '+n;
+  $('#stats').innerHTML=icon('stars')+'AI 模拟预选 <b>5</b> 题 <i class="pip"></i>'+(uncertain?'<span style="color:#b26b0d">有 '+uncertain+' 题需核对</span>':'已人工调整');
+  $('#cards').innerHTML=boxes.map((b,i)=>{
+    const [tone,wash,label,ic]=type(b);
+    return '<div class="card" tabindex="0" data-key="'+b.key+'" style="--tone:'+tone+';--wash:'+wash+'" aria-label="定位'+title(b)+'">'+
+    '<div class="info"><span class="num">'+(i+1)+'</span><strong>'+title(b)+'</strong><span class="tag">'+icon(ic)+label+'</span><span class="spacer"></span>'+
+    '<button class="icon toggle '+(b.ok?'done':'')+'" aria-label="'+(b.ok?'取消确认':'确认')+title(b)+'" title="'+(b.ok?'取消确认':'确认此题')+'">'+icon('circle')+'</button>'+
+    '<button class="icon remove" aria-label="移除'+title(b)+'" title="移除">'+icon('trash')+'</button></div>'+
+    '<div class="cut">'+crop(b,blank,'list')+'</div></div>';
+  }).join('') || '<div class="empty">暂无选题<br><button id="emptyAdd" class="secondary">圈选一道题</button></div>';
+  $('#progressText').textContent='已确认 '+ok+' / '+n;
+  $('#bar').style.width=(n?100*ok/n:0)+'%';
+  $('#all').disabled=!n||ok===n;
+  $('#finish').disabled=!n;$('#previewBtn').disabled=!n;
+  $('#finish').innerHTML=(ok===n&&n?'查看已确认的复习卷':'全部确认并预览')+icon('arrow');
+  syncCards();
+}
+function refresh(){
+  draw();renderCards();showTip();
+  $('#undo').disabled=!undoList.length;$('#redo').disabled=!redoList.length;
+}
+function draw(){
+  const factor=clip(1/zoom,.65,2.1), size=10*factor;
+  const list=boxes.map((b,i)=>[b,i]).sort(([a],[b])=>Number(a.key===active)-Number(b.key===active));
+  layer.innerHTML=list.map(([b,i])=>{
+    const [color]=type(b), live=b.key===active;
+    const outline=b.poly?'polygon points="'+points(b)+'"':'rect x="'+b.x+'" y="'+b.y+'" width="'+b.w+'" height="'+b.h+'" rx="6"';
+    const dashed=b.key===replacing||(!live&&!b.ok&&b.kind==='uncertain')?' stroke-dasharray="6 4"':'';
+    let art='<g data-key="'+b.key+'"><'+outline+' class="box" fill="'+color+'" fill-opacity="'+(live?.115:.063)+'" stroke="'+color+'" stroke-width="'+(live?2.3:1.8)+'" vector-effect="non-scaling-stroke"'+dashed+'/>';
+    const dx=live?15:0;
+    const cx=clip(b.x+dx*factor,size,W-size),cy=clip(b.y,size,H-size);
+    art+='<g transform="translate('+cx+' '+cy+') scale('+factor+')" style="cursor:move"><rect x="-10" y="-10" width="20" height="20" rx="6" fill="'+color+'"/><text class="badge" y="5">'+(i+1)+'</text></g>';
+    if(live){
+      if(b.poly)art+='<rect x="'+b.x+'" y="'+b.y+'" width="'+b.w+'" height="'+b.h+'" fill="none" pointer-events="none" stroke="'+color+'" stroke-dasharray="4 4"/>';
+      for(const dir of ['nw','n','ne','e','se','s','sw','w']){
+        const x=b.x+(dir.includes('w')?0:dir.includes('e')?b.w:b.w/2),y=b.y+(dir.includes('n')?0:dir.includes('s')?b.h:b.h/2);
+        art+='<g transform="translate('+x+' '+y+')" data-handle="'+dir+'" style="cursor:'+dir+'-resize"><circle r="'+(10*factor)+'" fill="transparent"/><rect class="control" x="'+(-4.5*factor)+'" y="'+(-4.5*factor)+'" width="'+(9*factor)+'" height="'+(9*factor)+'" rx="2" stroke="'+color+'"/></g>';
+      }
+    }
+    return art+'</g>';
+  }).join('')+'<g id="draft" stroke="#2674df" stroke-width="2" stroke-dasharray="6 3" fill="#2674df" fill-opacity=".10" pointer-events="none"></g>';
+  locatePopup();
+}
+function locatePopup(){
+  const b=selected(),popup=$('#float');
+  popup.hidden=!b||!!gesture||mode!=='move';
+  if(popup.hidden)return;
+  $('#confirm').innerHTML=icon('check')+(b.ok?'取消确认':'确认');
+  $('#align').disabled=!match(b);
+  const z=paper.clientWidth/W,r=paper.getBoundingClientRect(),sr=scrollBox.getBoundingClientRect();
+  const left=Math.max(2,sr.left-r.left+5),right=Math.min(paper.clientWidth,sr.right-r.left)-popup.offsetWidth-4;
+  popup.style.left=clip((b.x+b.w/2)*z-popup.offsetWidth/2,left,Math.max(left,right))+'px';
+  const top=b.y*z-popup.offsetHeight-13;
+  popup.style.top=(top<Math.max(0,sr.top-r.top)?(b.y+b.h)*z+11:top)+'px';
+}
+function intersect(b,q){
+  return Math.max(0,Math.min(b.x+b.w,q.x+q.w)-Math.max(b.x,q.x))*Math.max(0,Math.min(b.y+b.h,q.y+q.h)-Math.max(b.y,q.y));
+}
+function match(b){
+  let best=0,answer=null;
+  for(const q of questions){
+    const score=intersect(b,q)/Math.sqrt(q.w*q.h*b.w*b.h);
+    if(score>best){best=score;answer=q}
+  }
+  return answer;
+}
+function edited(b){
+  b.kind='manual';b.ok=false;b.id=match(b)?.id||null;
+}
+function align(){
+  const b=selected(),q=b&&match(b);if(!q)return;
+  commit();Object.assign(b,{x:q.x,y:q.y,w:q.w,h:q.h,id:q.id,kind:'manual',ok:false});delete b.poly;
+  sort();refresh();listFocus();news('已贴合整道题');
+}
+function bounds(path){
+  let x=Infinity,y=Infinity,r=0,d=0;
+  for(const p of path){x=Math.min(x,p.x);y=Math.min(y,p.y);r=Math.max(r,p.x);d=Math.max(d,p.y)}
+  return {x,y,w:r-x,h:d-y};
+}
+function addSelection(g){
+  const path=g.path,b=bounds(g.type==='rect'?[g.start,path.at(-1)]:path);
+  const snap=g.type==='lasso'&&smart;
+  if((b.w<9||b.h<9)&&!snap){news('请拖出更大的选区');return}
+  if(g.type==='redraw'||(g.type==='lasso'&&!smart)){
+    const area=Math.abs(path.reduce((sum,p,i)=>{
+      const n=path[(i+1)%path.length];return sum+p.x*n.y-p.y*n.x;
+    },0))/2;
+    if(area<80){news('请沿题目边缘画一个圈');return}
+    b.poly=path.map(p=>[(p.x-b.x)/b.w,(p.y-b.y)/b.h]);
+    if(g.type==='redraw'){
+      const old=getBox(replacing);
+      if(!old){setMode('move');return}
+      commit();active=old.key;Object.assign(old,b);edited(old);
+      sort();setMode('move');refresh();listFocus();news('已替换原选区');
+      return;
+    }
+  }
+  let picks=[];
+  if(snap){
+    // Hit-test sampled strokes plus the interior, so circling just a mark is enough.
+    const shape=new Path2D();shape.moveTo(path[0].x,path[0].y);
+    path.forEach(p=>shape.lineTo(p.x,p.y));shape.closePath();
+    const ctx=document.createElement('canvas').getContext('2d');
+    picks=questions.filter(q=>{
+      const samples=path.filter(p=>p.x>=q.x&&p.x<=q.x+q.w&&p.y>=q.y&&p.y<=q.y+q.h);
+      return ctx.isPointInPath(shape,q.x+q.w/2,q.y+q.h/2)||samples.length/path.length>.32;
+    });
+    if(!picks.length&&match(b))picks=[match(b)];
+  }
+  if(picks.length){
+    const fresh=picks.filter(q=>!boxes.some(e=>e.id===q.id&&intersect(e,q)>q.w*q.h*.9));
+    if(fresh.length){
+      commit();
+      for(const q of fresh){
+        const old=boxes.find(e=>e.id===q.id);
+        const entry=fromQuestion(q.id);
+        if(old)Object.assign(old,entry);else boxes.push(entry);
+        active=entry.key;
+      }
+      news('已补全 '+fresh.length+' 道题，可拖动边框微调');
+    }else{
+      active=boxes.find(e=>e.id===picks[0].id).key;news('这道题已在清单中');
+    }
+  }else{
+    if(b.w<9||b.h<9){news('未匹配到题目，请重新圈选');return}
+    commit();b.key=++seq;edited(b);
+    if(snap&&path.length>2)b.poly=path.map(p=>[(p.x-b.x)/b.w,(p.y-b.y)/b.h]);
+    boxes.push(b);active=b.key;
+    news(snap?'未匹配到题目，已保留手绘选区':'已添加选区');
+  }
+  sort();setMode('move');refresh();listFocus();
+}
+function pos(e){
+  const r=paper.getBoundingClientRect();
+  return {x:clip((e.clientX-r.left)*W/r.width,0,W),y:clip((e.clientY-r.top)*H/r.height,0,H)};
+}
+function translate(b,o,dx,dy){
+  b.x=clip(o.x+dx,0,W-o.w);b.y=clip(o.y+dy,0,H-o.h);
+}
+function resizeBox(b,o,h,dx,dy){
+  let l=o.x,t=o.y,r=l+o.w,d=t+o.h;
+  if(h.includes('w'))l=clip(l+dx,0,r-16);
+  if(h.includes('e'))r=clip(r+dx,l+16,W);
+  if(h.includes('n'))t=clip(t+dy,0,d-16);
+  if(h.includes('s'))d=clip(d+dy,t+16,H);
+  Object.assign(b,{x:l,y:t,w:r-l,h:d-t});
+}
+function start(e){
+  if(gesture||e.button>1||e.target.closest('#float'))return;
+  const start=pos(e),key=Number(e.target.closest('[data-key]')?.dataset.key);
+  let type=mode;
+  if(space||e.button===1||(e.pointerType==='touch'&&!key&&mode==='move'))type='pan';
+  else if(mode==='move'&&!key){choose(null);return}
+  e.preventDefault();
+  paper.setPointerCapture(e.pointerId);
+  gesture={start,path:[start],type,pointer:e.pointerId,moved:false};
+  if(type==='pan'){
+    Object.assign(gesture,{x:e.clientX,y:e.clientY,l:scrollBox.scrollLeft,t:scrollBox.scrollTop});return;
+  }
+  if(type==='move'){
+    active=key;gesture.before=saved();gesture.original=copy(selected());
+    gesture.handle=e.target.closest('[data-handle]')?.dataset.handle;
+    draw();syncCards();listFocus();
+  }
+}
+function moving(e){
+  const g=gesture;if(!g||g.pointer!==e.pointerId)return;
+  if(g.type==='pan'){
+    scrollBox.scrollTop=g.t+g.y-e.clientY;scrollBox.scrollLeft=g.l+g.x-e.clientX;g.moved=true;return;
+  }
+  const p=pos(e),dx=p.x-g.start.x,dy=p.y-g.start.y;
+  if(!g.moved&&Math.hypot(dx,dy)*zoom<3)return;
+  g.moved=true;
+  if(g.type==='move'){
+    const b=selected();
+    if(g.handle)resizeBox(b,g.original,g.handle,dx,dy);
+    else translate(b,g.original,dx,dy);
+    edited(b);draw();
+    const cut=$('.card.active .cut');if(cut)cut.innerHTML=crop(b,blank,'list');
+  }else{
+    const last=g.path.at(-1);
+    if(Math.hypot(last.x-p.x,last.y-p.y)>1)g.path.push(p);
+    $('#draft').innerHTML=g.type==='rect'?'<rect x="'+Math.min(g.start.x,p.x)+'" y="'+Math.min(g.start.y,p.y)+'" width="'+Math.abs(dx)+'" height="'+Math.abs(dy)+'"/>':'<polygon points="'+g.path.map(a=>a.x+','+a.y).join(' ')+'"/>';
+  }
+}
+function finishGesture(e){
+  const g=gesture;if(!g||g.pointer!==e.pointerId)return;
+  if(g.type!=='pan')moving(e);
+  gesture=null;
+  if(g.type==='move'){
+    if(g.moved){commit(g.before);sort()}
+    refresh();listFocus();
+  }else if(g.type==='pan'){if(!g.moved)choose(null)}
+  else{draw();addSelection(g)}
+}
+function cancelGesture(){
+  if(!gesture)return;
+  if(gesture.before)boxes=gesture.before.boxes;
+  gesture=null;refresh();
+}
+paper.addEventListener('pointerdown',start);
+paper.addEventListener('pointermove',moving);
+paper.addEventListener('pointerup',finishGesture);
+paper.addEventListener('pointercancel',cancelGesture);
+paper.addEventListener('lostpointercapture',cancelGesture);
+scrollBox.addEventListener('scroll',()=>{if(selected()&&!gesture)locatePopup()});
+function setZoom(z,cx,cy){
+  const r=paper.getBoundingClientRect(),sr=scrollBox.getBoundingClientRect();
+  cx??=sr.left+sr.width/2;cy??=sr.top+sr.height/2;
+  const u=(cx-r.left)/r.width,v=(cy-r.top)/r.height,atTop=scrollBox.scrollTop===0;
+  const pad=parseFloat(getComputedStyle($('#desk')).paddingLeft);
+  const fitted=Math.max(.2,(scrollBox.clientWidth-2*pad)/W);
+  fit=z==null;zoom=fit?Math.min(fitted,1):clip(z,.25,2.6);
+  paper.style.width=W*zoom+'px';paper.style.height=H*zoom+'px';
+  $('#scale').textContent=Math.round(zoom*100)+'%';
+  $('#minus').disabled=zoom<=.25;$('#plus').disabled=zoom>=2.6;
+  if(r.width>0){
+    const next=paper.getBoundingClientRect();
+    scrollBox.scrollLeft+=next.left+u*next.width-cx;
+    if(!fit||!atTop)scrollBox.scrollTop+=next.top+v*next.height-cy;
+  }
+  draw();
+}
+$('#minus').onclick=()=>setZoom(zoom-.1);
+$('#plus').onclick=()=>setZoom(zoom+.1);
+$('#scale').onclick=()=>setZoom(1);
+$('#fit').onclick=()=>setZoom(null);
+new ResizeObserver(()=>{if(fit)setZoom(null);else locatePopup()}).observe(scrollBox);
+scrollBox.addEventListener('wheel',e=>{
+  if(!e.ctrlKey&&!e.metaKey)return;
+  e.preventDefault();if(!gesture)setZoom(zoom*Math.exp(-e.deltaY*.006),e.clientX,e.clientY);
+},{passive:false});
+$$('[data-tool]').forEach(b=>b.onclick=()=>setMode(b.dataset.tool));
+$('#smart').onclick=()=>{smart=true;setMode('lasso')};
+$('#exact').onclick=()=>{smart=false;setMode('lasso')};
+$('#marked').onclick=()=>switchView(false);
+$('#blank').onclick=()=>switchView(true);
+$('#remove').onclick=$('#delete').onclick=()=>remove(active);
+$('#confirm').onclick=()=>toggle(active);
+$('#align').onclick=align;
+$('#redraw').onclick=()=>setMode('redraw',active);
+$('#cancelRedraw').onclick=()=>choose(replacing);
+$('#undo').onclick=()=>restore(undoList,redoList);
+$('#redo').onclick=()=>restore(redoList,undoList);
+$('#cards').onclick=e=>{
+  if(e.target.closest('#emptyAdd')){$('aside').classList.remove('open');setMode('lasso');return}
+  const card=e.target.closest('.card');if(!card)return;
+  const key=Number(card.dataset.key);
+  if(e.target.closest('.remove'))remove(key);
+  else if(e.target.closest('.toggle'))toggle(key);
+  else choose(key,true);
+};
+$('#cards').onkeydown=e=>{
+  if(e.key==='Enter'&&e.target.matches('.card')){e.preventDefault();choose(+e.target.dataset.key,true)}
+};
+function confirmAll(){
+  if(boxes.some(b=>!b.ok)){commit();boxes.forEach(b=>b.ok=true)}
+  active=null;setMode('move');refresh();
+}
+$('#all').onclick=confirmAll;
+$('#finish').onclick=()=>{confirmAll();preview(true)};
+$('#previewBtn').onclick=()=>preview(false);
+$('#mobileList').onclick=()=>$('aside').classList.toggle('open');
+document.addEventListener('pointerdown',e=>{
+  if(!e.target.closest('aside,#mobileList'))$('aside').classList.remove('open');
+});
+$('#reset').onclick=()=>{
+  if(gesture)return;
+  commit();boxes=initial();active=null;smart=true;switchView(false);setMode('move');setZoom(null);
+  scrollBox.scrollTo(0,0);$('#cards').scrollTop=0;refresh();
+  $('#busy').hidden=false;$('#reset').disabled=true;
+  setTimeout(()=>{$('#busy').hidden=true;$('#reset').disabled=false;news('模拟识别完成 · 已预选 5 题')},850);
+};
+function preview(only){
+  $('#only').checked=only;drawPreview();$('#preview').showModal();$('#review').scrollTop=0;
+}
+function drawPreview(){
+  const list=boxes.filter(b=>!$('#only').checked||b.ok);
+  const pending=list.filter(b=>!b.ok).length;
+  $('#preCount').textContent=list.length+' 题';
+  $('#print').disabled=!list.length;
+  $('#preStatus').textContent=!list.length?'请返回编辑并确认题目':pending?'含 '+pending+' 道未确认的题':'所有预览题目均已确认';
+  $('#review').innerHTML=list.length?'<div class="previewPage"><h2>数学错题重练</h2><div class="student">姓名 __________　　日期 __________</div>'+
+    list.map((b,i)=>'<section class="previewItem"><small>第 '+(i+1)+' 题　·　原卷 '+title(b)+'</small>'+crop(b,true,'pre')+'</section>').join('')+'</div>':'<div class="empty">暂无已确认的题目</div>';
+}
+$('#only').onchange=drawPreview;
+$('#print').onclick=()=>window.print();
+$('#helpBtn').onclick=()=>$('#help').showModal();
+$$('.close').forEach(btn=>btn.onclick=()=>btn.closest('dialog').close());
+$$('dialog').forEach(d=>d.onclick=e=>{
+  const r=d.getBoundingClientRect();
+  if(e.target===d&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))d.close();
+});
+document.addEventListener('keydown',e=>{
+  if($('dialog[open]'))return;
+  const k=e.key.toLowerCase();
+  if(k==='escape'){
+    cancelGesture();$('aside').classList.remove('open');choose(replacing);return;
+  }
+  if(gesture)return;
+  if(e.metaKey||e.ctrlKey){
+    if(k==='z'||k==='y'){e.preventDefault();(e.shiftKey||k==='y'?$('#redo'):$('#undo')).click()}
+    return;
+  }
+  if(e.altKey)return;
+  if(k===' '&&!e.target.closest('button')){space=true;e.preventDefault();paper.style.cursor='grab'}
+  if(['v','r','l'].includes(k))setMode({v:'move',r:'rect',l:'lasso'}[k]);
+  if(!selected())return;
+  if(k==='delete'||k==='backspace'){e.preventDefault();remove(active)}
+  if(k.startsWith('arrow')){
+    e.preventDefault();const b=selected();commit();
+    const d=e.shiftKey?10:1;
+    translate(b,b,k==='arrowleft'?-d:k==='arrowright'?d:0,k==='arrowup'?-d:k==='arrowdown'?d:0);
+    edited(b);sort();refresh();listFocus();
+  }
+});
+function release(){space=false;paper.style.cursor=''}
+window.addEventListener('keyup',e=>{if(e.key===' ')release()});
+window.addEventListener('blur',()=>{release();cancelGesture()});
+setZoom(null);setMode('move');refresh();
+</script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+/* Keep native scrolling, hit testing and a constant gutter, even while idle. */
+@media screen and (not (forced-colors: active)) and (not (prefers-contrast: more)) {
+  @supports selector(::-webkit-scrollbar) {
+    ::-webkit-scrollbar{width:8px;height:8px;background:transparent}
+    ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+    ::-webkit-scrollbar-button{display:none}
+    ::-webkit-scrollbar-thumb{
+      background:transparent;
+      border:2px solid transparent;
+      border-radius:8px;
+      background-clip:padding-box;
+      min-height:28px;
+      min-width:28px;
+    }
+    [data-scrolling]::-webkit-scrollbar-thumb{background-color:rgba(120,131,162,.4)}
+    ::-webkit-scrollbar-thumb:hover{background-color:rgba(120,131,162,.57);border-width:1px}
+    ::-webkit-scrollbar-thumb:active{background-color:rgba(103,111,148,.7);border-width:1px}
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    *{scrollbar-width:thin;scrollbar-color:transparent transparent}
+    [data-scrolling],:hover:not(:has(:hover)){scrollbar-color:rgba(120,131,162,.45) transparent}
+  }
+}

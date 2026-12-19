@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="230" viewBox="0 0 480 230" role="img" aria-labelledby="shiti-title">
+  <title id="shiti-title">打印机输出一张批改过的数学练习，旁边放着书本和铅笔</title>
+  <defs>
+    <linearGradient id="shiti-snow" x2=".82" y2="1">
+      <stop stop-color="#fff"/><stop offset=".5" stop-color="#fafaff"/><stop offset="1" stop-color="#e4e3ff"/>
+    </linearGradient>
+    <linearGradient id="shiti-lid" x2=".28" y2="1">
+      <stop stop-color="#dbdbff"/><stop offset=".52" stop-color="#b9b8ff"/><stop offset="1" stop-color="#9692f6"/>
+    </linearGradient>
+    <linearGradient id="shiti-case" x1=".3" y1="0" x2=".10" y2="1">
+      <stop stop-color="#aaa4fa"/><stop offset=".33" stop-color="#eceaff"/><stop offset="1" stop-color="#c5c1fc"/>
+    </linearGradient>
+    <linearGradient id="shiti-side" x1="0" y1=".4" x2="1" y2=".6">
+      <stop stop-color="#aba4fb"/><stop offset=".09" stop-color="#9489f0"/><stop offset=".7" stop-color="#8177e9"/><stop offset="1" stop-color="#7365d9"/>
+    </linearGradient>
+    <linearGradient id="shiti-purple" x1="0" y1="0" x2=".2" y2="1">
+      <stop stop-color="#867afa"/><stop offset="1" stop-color="#5948d3"/>
+    </linearGradient>
+    <linearGradient id="shiti-ink" x1="0" y1=".5" x2=".1" y2="1">
+      <stop stop-color="#211e55"/><stop offset="1" stop-color="#49438c"/>
+    </linearGradient>
+    <linearGradient id="shiti-sheet" x1=".4" y1="0" x2=".31" y2=".87">
+      <stop stop-color="#8a84c3"/><stop offset=".21" stop-color="#d8d7fa"/><stop offset=".39" stop-color="#fffeff"/><stop offset=".8" stop-color="#fff"/><stop offset="1" stop-color="#eeedff"/>
+    </linearGradient>
+    <linearGradient id="shiti-mint" x1=".05" y1=".5" x2="1" y2=".5">
+      <stop stop-color="#94f3e1"/><stop offset="1" stop-color="#49cbbb"/>
+    </linearGradient>
+    <linearGradient id="shiti-gold" x2="0" y2="1">
+      <stop stop-color="#ffde54"/><stop offset=".42" stop-color="#ffbd28"/><stop offset="1" stop-color="#f39012"/>
+    </linearGradient>
+    <radialGradient id="shiti-shadow">
+      <stop stop-color="#453799" stop-opacity=".38"/><stop offset=".63" stop-color="#5945bd" stop-opacity=".18"/><stop offset="1" stop-color="#7057d3" stop-opacity="0"/>
+    </radialGradient>
+    <path id="shiti-glint" d="M0-13C1.7-3.1 2.9-2 11 0 2.6 2 1.4 3 0 13-1.4 3-2.6 2-11 0-2.9-2-1.7-3.1 0-13Z"/>
+  </defs>
+  <!-- Decorative trail -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M14 96C16 77 26 58 43 59 64 60 59 83 45 79 28 75 44 22 119 42M335 131C373 138 416 113 428 84 435 68 423 61 416 73 404 93 447 104 467 69" stroke="#a49af5" stroke-width="1.7" stroke-dasharray="3.5 5"/>
+    <path d="M389 38l13-12m-9 22 17-5m-33-11 4-13" stroke="#9687f0" stroke-width="3.2"/>
+  </g>
+  <use href="#shiti-glint" x="83" y="29" fill="#ffb62d"/>
+  <use href="#shiti-glint" transform="translate(412 115) scale(.72)" fill="#fff"/>
+  <use href="#shiti-glint" transform="translate(36 188) scale(.83)" fill="#9381ef"/>
+  <use href="#shiti-glint" transform="translate(435 46) scale(.94)" fill="#ffbd28"/>
+  <use href="#shiti-glint" transform="translate(131 56) scale(.64)" fill="#fff"/>
+  <circle cx="109" cy="18" r="3.5" fill="#a294fa"/><circle cx="437" cy="175" r="4" fill="#a496fc"/>
+  <circle cx="56" cy="175" r="2.5" fill="#fff"/><circle cx="454" cy="118" r="2.5" fill="#68d7c3"/>
+  <ellipse cx="217" cy="170" rx="210" ry="53" fill="url(#shiti-shadow)"/>
+  <ellipse cx="244" cy="175" rx="150" ry="34" fill="url(#shiti-shadow)"/>
+  <!-- Two stitched notebooks -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <path fill="#6654d8" d="M32 132 92 106 172 124 170 142 115 166 34 150Q27 148 27 141T32 132Z"/>
+    <path fill="#e0dfff" d="M35 136 114 151 163 129V140L114 162 35 147Z"/>
+    <path fill="#fbfbff" d="M35 136 114 151V162L35 147Z"/>
+    <path fill="none" stroke="#c9c3f8" stroke-width="1.3" d="m42 143 56 11m-36-10 40 8"/>
+    <path fill="#9a8dff" d="m31 132 65-26 79 17-60 30-83-16q-6-2-1-5Z"/>
+    <path fill="#ffb737" d="m58 146 13 2-12 10-2.3-4.6-8.7.4Z"/>
+    <path fill="#37b2ac" d="M42 110 94 85 158 102 152 121 103 147 44 133Q37 131 37 122T42 110Z"/>
+    <path fill="#fcfffc" d="m43 116 61 14 35-17v12l-35 18-61-14q-4-7 0-13Z"/>
+    <path stroke="#d2dce9" fill="none" stroke-width="1.5" d="m49 122 49 11m-36-4 32 8"/>
+    <path fill="url(#shiti-mint)" d="m41 110 62-26 62 13-61 35-63-15q-6-3 0-7Z"/>
+    <path stroke="#d4fff4" stroke-width="1.3" fill="none" d="m43 114 60 14m-46-16 48-21"/>
+    <path d="m80 112 14-7 14 3-14 7Z" fill="#eaffe9"/>
+  </g>
+  <!-- Chassis and lower paper cassette -->
+  <path fill="#433792" d="m131 153 213-27 15 20-68 46-8 7h-12l-137-20Z"/>
+  <path d="M108 80 373 57 373 138Q373 148 364 153L302 191Q295 196 284 195L121 173Q108 171 108 160Z" fill="url(#shiti-side)"/>
+  <path d="m108 86 190 15v85q0 11-14 9l-163-22q-13-2-13-13Z" fill="url(#shiti-case)"/>
+  <path d="m108 146q0 9 11 11l165 22q13 2 20-3l68-41v4l-68 41q-7 5-20 3l-165-22q-11-2-11-11Z" fill="#6258bf"/>
+  <path d="M110 155q1 5 10 6l164 22q8 1 13-1" fill="none" stroke="#e8e6ff" stroke-width="1.7"/>
+  <path d="M300 108 373 65 373 93 300 137Z" fill="#4a3fac" opacity=".45"/>
+  <path d="M322 127 355 107M322 132 355 112M322 137 355 117M322 142 355 122M322 147 355 127" fill="none" stroke="#5548bb" stroke-width="2.4" stroke-linecap="round" opacity=".76"/>
+  <path d="m123 124q0-7 8-6l141 19q8 1 8 8v20q0 7-8 6l-142-19q-7-1-7-8Z" fill="url(#shiti-ink)" stroke="#fafaff" stroke-width="2"/>
+  <path d="m132 143 13-11 126 17v16Z" fill="#191643"/>
+  <path d="m134 145 137 18-26 26q-5 4-11 3l-129-18-1-5Z" fill="#3e367c"/>
+  <path d="m134 142 137 18-26 24q-5 4-11 3l-129-18Z" fill="#6760b2"/>
+  <!-- Tilted controls -->
+  <path fill="#5043b9" d="m109 83 187 19 15-1-4 19q-1 11-13 14L107 109Z"/>
+  <g transform="matrix(1 .135 -.145 1 107 81)">
+    <rect x="0" y="3" width="199" height="28" rx="7" fill="#4d3ebe"/>
+    <rect width="199" height="28" rx="7" fill="url(#shiti-purple)"/>
+    <path d="M1 7Q2 1 8 1H190" stroke="#b7b0ff" stroke-width="1.7" fill="none"/>
+    <circle cx="17" cy="14" r="7.3" fill="#4937c2"/>
+    <path d="M15 11a3.8 3.8 0 1 0 4 0m-2-1.8v4.2" stroke="#a2ffde" stroke-width="1.45" fill="none" stroke-linecap="round"/>
+    <rect x="36" y="11.5" width="8" height="5" rx="2.5" fill="#e0ddff"/>
+    <rect x="49" y="11.5" width="8" height="5" rx="2.5" fill="#ccc6ff"/>
+    <rect x="69" y="4" width="43" height="20" rx="3" fill="#211f5e"/>
+    <rect x="72" y="6.3" width="37" height="14.9" rx="1.8" fill="#403b8c"/>
+    <path d="M76 10h15m-15 4h9m-9 3h13" stroke="#b4adff" stroke-width="1.3"/>
+    <path d="M95 14l3 3 6-7" stroke="#7ff4dd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <circle cx="127" cy="14" r="4.4" fill="#c1baff"/><circle cx="141" cy="14" r="4.4" fill="#c1baff"/>
+    <path d="M125 14h4m10 0h4m-2-2v4" stroke="#4e3fb3" stroke-width="1.3" stroke-linecap="round"/>
+    <circle cx="169" cy="14" r="6.4" fill="#4439ac"/><circle cx="169" cy="14" r="4.3" fill="#89f6df"/>
+    <circle cx="185" cy="14" r="3" fill="#ffbdb8"/>
+  </g>
+  <!-- Flatbed lid -->
+  <path d="M102 67 378 48V68q0 5-7 9l-65 34q-6 3-18 2L112 89q-10-1-10-7Z" fill="#5046ab"/>
+  <path d="M102 67 378 48V63q0 6-7 10l-65 34q-6 3-18 2L112 85q-10-1-10-7Z" fill="url(#shiti-side)"/>
+  <path d="M102 65 298 87V109Q293 110 288 109L112 85q-10-1-10-7Z" fill="url(#shiti-lid)"/>
+  <path d="M102 72q0 5 10 6l176 24q12 1 18-2l72-38v4l-72 38q-6 3-18 2L112 82q-10-1-10-6Z" fill="#5549b7" opacity=".7"/>
+  <path d="M108 62 178 27Q184 24 198 26L368 47Q385 50 372 57L305 94Q298 98 285 96L111 73Q95 70 108 62Z" fill="url(#shiti-snow)" stroke="#fff" stroke-width="1.7"/>
+  <path fill="#d1d0fa" d="m123 65 63-31q4-2 14-1l157 20-58 33q-7 4-15 3Z"/>
+  <path d="M120 60 183 28Q188 26 198 27L362 48V52Q362 55 356 58L300 88Q294 91 286 90L125 68Q118 67 120 60Z" fill="url(#shiti-lid)"/>
+  <path d="M123 57 182 27q7-4 15-3l158 20q13 2 3 8l-59 31q-4 3-12 2L125 64q-10-2-2-7Z" fill="url(#shiti-snow)" stroke="#fff" stroke-width="1.7"/>
+  <path d="M155 58 199 35 331 52 287 75Z" fill="#e1dfff" stroke="#d6d3fd" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M157 59 199 37 328 53 287 75Z" fill="#ebebff"/>
+  <path d="M200 37 217 39 174 61 157 59ZM224 40l9 1-43 22-9-1Z" fill="#fff" opacity=".7"/>
+  <path d="m233 56 11-5 9 1-11 6Z" stroke="#aaa4eb" fill="none" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="m193 72 41 5" stroke="#aaa5ed" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- Curled worksheet -->
+  <ellipse cx="155" cy="201" rx="104" ry="24" fill="url(#shiti-shadow)"/>
+  <path d="M152 139 264 154C258 178 213 213 185 222L63 202Q123 186 152 139Z" fill="#9a95df"/>
+  <path d="M152 137 264 152C258 176 213 211 185 220L63 200Q123 184 152 137Z" fill="url(#shiti-sheet)"/>
+  <path d="M265 153C258 176 213 211 185 220L64 200" stroke="#fff" stroke-width="1.5" fill="none"/>
+  <g transform="matrix(1 .15 -.93 .82 160 147)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#958ceb" stroke-width="3.4" d="M2 4h31"/>
+    <path stroke="#c4bfee" stroke-width="2" d="M2 10h82M1 29h87M0 48h85"/>
+    <path stroke="#625f9c" stroke-width="2.2" d="M4 17q5-5 7 0 1 2-6 8h7m7-5h7m-3.5-4v8M34 16q8-3 6 2l-4 2q7-1 4 4-3 2-7 0m16-6h7m-7 4h7m7 3h4M1 36h7l-6 9m15-5h7m10-3q4-5 7 0 1 3-7 7h7m8-7h7m-7 4h7m7 3h8"/>
+    <path d="m77 16 3 6 8-10M77 35l9 9m0-10-9 10" stroke="#fb615f" stroke-width="3.7"/>
+    <path d="M1 54h30m8 0h23" stroke="#b6b2dd" stroke-width="2.4"/>
+  </g>
+  <!-- Pencil -->
+  <ellipse cx="362" cy="186" rx="63" ry="10" opacity=".65" transform="rotate(-21 362 186)" fill="url(#shiti-shadow)"/>
+  <g transform="translate(311 210) rotate(-34)">
+    <path fill="#f9bd7c" d="M1-1 22-10V10L1 1Q0 0 1-1Z"/>
+    <path fill="#ffe7bb" d="M1-1 22-10V1L1 1Z"/>
+    <path fill="#352d72" d="M.8-1.2 8.7-4Q12 0 8.7 4L.8 1.2Q-.9 0 .8-1.2Z"/>
+    <path fill="url(#shiti-gold)" d="M22-10H104V10H22Q26 7 22 4Q27 0 22-4Q26-7 22-10Z"/>
+    <path fill="#fff18e" d="M22-10H104V-5H23Q25-7 22-10Z"/>
+    <path fill="#ffd43e" d="M22-4H104V3H23Q27 0 22-4Z"/>
+    <path fill="#ff8d8b" d="M109-10H120Q126-10 126-4V4Q126 10 120 10H109Z"/>
+    <path d="M110-7h9q4 0 4 4" fill="none" stroke="#ffc3ae" stroke-width="3.5" stroke-linecap="round"/>
+    <rect x="99" y="-10.5" width="13" height="21" rx="2" fill="url(#shiti-lid)"/>
+    <path d="M101-7h9" stroke="#fff" stroke-width="4"/>
+    <path d="M103-9V9m5-18V9" stroke="#8582da" stroke-width="1.2" opacity=".6"/>
+  </g>
+  <use href="#shiti-glint" transform="translate(282 215) scale(.6)" fill="#fff"/>
+</svg>

@@ -1,0 +1,32 @@
+# Local libraries, migration staging, scans and export artifacts
+data/
+.shiti-migrate-*/
+/output/
+/tmp/
+/拾题-Demo.html
+*.app
+*.backup
+*.zip
+*.tif
+*.tiff
+*.pdf
+archive.json
+session.json
+service.lock
+.pending-delete.json
+废纸篓/
+**/papers/
+
+# Machine-local credentials and developer caches
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.agekey
+/.codegraph/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.DS_Store

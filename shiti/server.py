@@ -1,0 +1,408 @@
+"""Loopback-only application server. Never logs requests, file names, or keys."""
+from __future__ import annotations
+import contextlib
+import fcntl
+import hmac
+import http.client
+import json
+import os
+import secrets
+import re
+import stat
+import sys
+import subprocess
+import threading
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlsplit,parse_qs
+import time
+
+os.umask(0o077)
+PARENT_PID=os.getppid()
+START_FAILED='本机拾题服务未能启动，请检查应用及资料目录权限后重试。'
+try:
+    import engine as eng
+    import trash
+    import batch
+    import teacher_batch
+    import pairing
+    from engine import HERE, HOME, BASE, read, write
+except Exception:
+    if __name__=='__main__':
+        sys.exit(START_FAILED)
+    raise
+
+STATE = HOME/'archive.json'
+SESSION = HOME/'session.json'
+MUTEX=threading.RLock()
+ORIGINAL_PREVIEWS=threading.BoundedSemaphore(2)
+SCANNER_QUERY=threading.Lock()
+TOKEN=secrets.token_urlsafe(32)
+jobs={}
+current=None
+key_channel=None
+
+def webapp():
+    demo=BASE/'demo'
+    def content(file):return file.read_text(encoding='utf-8')
+    styles='\n'.join(content(f) for f in [demo/'design.css',demo/'scrollbars.css',demo/'print.css',HERE/'live.css',HERE/'exam.css',HERE/'sources.css',HERE/'practice.css',HERE/'mix.css',HERE/'quiz-view.css',HERE/'more.css'])
+    desktop=[f for f in (HERE/'print-native.js',HERE/'desktop.js') if f.is_file()]
+    scripts='\n;\n'.join(content(f) for f in [demo/'scrollbars.js',demo/'print.js',demo/'picker.js',*desktop,HERE/'app.js',HERE/'exam.js',HERE/'sources.js',HERE/'original-print.js',HERE/'source-review.js',HERE/'practice.js',HERE/'ai-print.js',HERE/'mix.js',HERE/'quiz-view.js',HERE/'more.js',HERE/'live.js'])
+    return content(HERE/'shell.html').replace('@STYLE@',styles).replace('@ART@',content(demo/'hero.svg')).replace('@CODE@',scripts)
+
+def archive():
+    return read(STATE) if STATE.exists() else {'rev':0,'data':{}}
+
+def save(payload):
+    with MUTEX:
+        old=archive()
+        if old['rev']!=payload.get('rev'):
+            raise Conflict('其他窗口已更新错题本，请刷新后继续。本次更改未覆盖磁盘记录。')
+        data=payload['data']
+        if not isinstance(data,dict) or not all(isinstance(data.get(k),dict) for k in ['pages','notes','corrections']):
+            raise ValueError('错题本格式不正确。')
+        rev=old['rev']+1
+        write(STATE,dict(rev=rev,data=data))
+        return dict(rev=rev)
+
+class Conflict(Exception):pass
+
+class StoreLease:
+    """Keep the service lock attached to the directory that receives scans."""
+    def __init__(self,lock,info):
+        self.lock=lock
+        self.info=info
+
+    def owns_path(self):
+        try:
+            return os.path.samefile(self.lock.fileno(),HOME/'service.lock')
+        except FileNotFoundError:
+            return False
+
+    def check(self):
+        # A lock on a moved folder no longer protects the current path.
+        # Only repair an empty data root. Never adopt another library in place.
+        if not self.owns_path():
+            if eng.REQUIRE_HOME:
+                raise Conflict('所选资料库已移动，请重新打开拾题并选择原目录。')
+            if STATE.exists() or any(eng.LIB.glob('*/page.json')):
+                raise Conflict('拾题资料目录已更换，请退出后重新打开，以载入当前资料。')
+            eng.ensure_storage()
+            path=HOME/'service.lock'
+            fd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+            new=os.fdopen(fd,'a')
+            try:
+                fcntl.flock(new,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                if not os.path.samefile(new.fileno(),path) or STATE.exists() or any(eng.LIB.glob('*/page.json')):
+                    raise Conflict('资料目录已变化，请退出后重新打开拾题。')
+                write(SESSION,self.info)
+            except BlockingIOError:
+                new.close()
+                raise Conflict('另一个拾题窗口正在使用资料目录，请从该窗口继续。') from None
+            except Exception:
+                new.close()
+                raise
+            self.lock.close()
+            self.lock=new
+        else:
+            if eng.REQUIRE_HOME:eng.ensure_storage()
+            if not SESSION.is_file():write(SESSION,self.info)
+
+    def close(self):
+        try:
+            if self.owns_path() and SESSION.exists() and read(SESSION)==self.info:
+                SESSION.unlink(missing_ok=True)
+        finally:
+            self.lock.close()
+
+def friendly(e):
+    if isinstance(e,subprocess.TimeoutExpired):return '本机任务超时，请确认扫描仪和 OCR 状态。'
+    if isinstance(e,PermissionError):return '无法访问本机文件，请检查「拾题」资料目录的读写权限。'
+    if isinstance(e,FileNotFoundError):
+        if not eng.LIB.is_dir():return '本机试卷目录已移走，请检查资料位置后重试扫描。'
+        return '未找到所需的试卷文件，请在「试卷管理」检查原件是否还在。'
+    if isinstance(e,(RuntimeError,ValueError,Conflict)):return str(e)[:250] or '参数无效。'
+    if isinstance(e,OSError):return '本机读写失败，请检查可用空间及权限。'
+    return '无法完成本机处理，请检查文件。错误类型为 '+type(e).__name__
+
+def perform(kind,params,raw,progress):
+    if kind in ('scan','import'):
+        return eng.scan(params,raw if kind=='import' else None,progress)
+    if kind=='recognizeGroup':
+        return batch.identify_group(params,progress,key_channel=key_channel)
+    if kind=='linkPDF':
+        return teacher_batch.attach(params,raw,progress)
+    if kind=='matchPDF':
+        import source_ai
+        return source_ai.run(params,archive(),progress,key_channel)
+    ident=params['id']
+    root=eng.get_root(ident)
+    if kind=='crop':
+        progress('Apple Vision 正在重新识别正文')
+        return eng.prepare(root,params.get('rect'),params.get('angle',0))
+    if kind=='recognize':
+        return eng.identify(ident,params['sha'],progress,key_channel=key_channel,
+                            original_version=params.get('originalVersion'),original_sha=params.get('originalSha'))
+    if kind=='pdf':
+        if not raw and not params.get('version'):
+            raise ValueError('原版试卷已变化，请重新打开。')
+        progress('正在本机读取原版试卷、匹配印刷行和表格位置')
+        return eng.attach_pdf(ident,params.get('number',1),params.get('half','full'),params.get('rect'),raw,
+                              params.get('rotation',0),version=params.get('version'))
+    if kind=='detach':return eng.detach_pdf(ident)
+    if kind=='rename':return eng.rename(ident,params['title'])
+    raise ValueError('不支持的任务')
+
+def start_job(kind,params,raw):
+    global current
+    with MUTEX:
+        if current and current['status']=='busy':raise Conflict('已有任务正在进行，请等待完成。')
+        if kind=='scan' and SCANNER_QUERY.locked():raise Conflict('正在检测扫描仪，请稍后再开始扫描。')
+        jid=secrets.token_hex(12)
+        job=dict(job=jid,kind=kind,status='busy',message='准备本机任务',started=int(time.time()*1000))
+        if kind in ('scan','import'):
+            job['part']=eng.next_part(params.get('group'))
+        if kind=='recognizeGroup':
+            job['group']=params.get('group')
+        current=jobs[jid]=job
+        if len(jobs)>30:jobs.pop(next(iter(jobs)))
+    def report(update):
+        if isinstance(update,dict):
+            job.update({k:update[k] for k in ('stage','part','total','completed','message') if k in update})
+        else:
+            job.update(message=str(update),stage=getattr(update,'stage',None),percent=getattr(update,'percent',None))
+    def work():
+        try:
+            result=perform(kind,params,raw,report)
+            job.update(result=result,status='done')
+        except Exception as exc:
+            job.update(status='error',message=friendly(exc))
+    threading.Thread(target=work,daemon=True).start()
+    return dict(job=jid)
+
+def begin_shutdown(server):
+    # Serialize the last write and the change to "stopping" with job admission.
+    with MUTEX:
+        if current and current['status']=='busy':
+            raise Conflict('任务进行中，请稍后再退出。')
+        server.stopping=True
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*_):pass
+    def send(self,body=b'',mime='application/json; charset=utf-8',status=200):
+        if not isinstance(body,bytes):body=json.dumps(body,ensure_ascii=False,allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type',mime)
+        self.send_header('Content-Length',str(len(body)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Cross-Origin-Resource-Policy','same-origin')
+        self.send_header('Content-Security-Policy',"default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self' about: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+    def handle_call(self):
+        host='127.0.0.1:'+str(self.server.server_port)
+        if self.headers.get('Host')!=host or self.headers.get('Origin') not in (None,'http://'+host):
+            return self.send({},status=403)
+        url=urlsplit(self.path)
+        parts=url.path.strip('/').split('/')
+        if self.command=='GET' and url.path=='/':
+            return self.send(webapp().encode(),'text/html; charset=utf-8')
+        if url.path=='/favicon.ico':return self.send(status=204)
+        if len(parts)<2 or not hmac.compare_digest(parts[0].encode(),TOKEN.encode()):
+            return self.send({'error':'访问凭证已失效，请双击「拾题」重新打开。'},status=403)
+        op=parts[1]
+        if self.command=='GET':
+            if op=='library':
+                with MUTEX:
+                    if hasattr(self.server,'lease'):self.server.lease.check()
+                    trash.recover(STATE)
+                    state=archive()
+                    pages=[eng.summary(p) for p in eng.catalog() if p['stage']!='new']
+                    snapshot=dict(**state,library=pages,job=current if current and current['status']=='busy' else None)
+                return self.send(snapshot)
+            if op=='ping':return self.send({'ok':not getattr(self.server,'stopping',False)})
+            if op=='job' and len(parts)==3 and parts[2] in jobs:return self.send(jobs[parts[2]].copy())
+            if op=='editor' and len(parts)==3:return self.send({'html':eng.editor_doc(parts[2])[0]})
+            if op=='file' and len(parts)==4:
+                root=eng.get_root(parts[2])
+                name=parts[3]
+                if name in ('original.jpg','preview.jpg','body.png','pdf.png','aligned.png'):
+                    return self.send((root/name).read_bytes(),'image/png' if name.endswith('.png') else 'image/jpeg')
+            return self.send({},status=404)
+        if self.headers.get('X-Shiti')!='1':return self.send({},status=403)
+        length=int(self.headers.get('Content-Length','-1'))
+        if op=='previewOriginal' and length>4096:
+            raise ValueError('预览参数过长。')
+        upload=op in ('pdf','import','inspectPDF','linkPDF','originalImages') and self.headers.get_content_type()=='application/octet-stream'
+        if length<0 or length>(100 if upload else 12)*1024**2:raise ValueError('文件过大或无效。')
+        raw=self.rfile.read(length)
+        if upload:
+            params=json.loads(parse_qs(url.query)['options'][0])
+            if not raw:raise ValueError('选择的文件为空。')
+        else:
+            params=json.loads(raw)
+            raw=None
+        if op in ('inspectPDF','linkPDF','originalImages') and (not upload or not isinstance(params,dict)):
+            raise ValueError('请选择原版 PDF 或图片。')
+        if op in ('scanners','checkScanner'):
+            if not isinstance(params,dict):raise ValueError('扫描仪参数无效。')
+            target=eng._scanner_id(params.get('scanner')) if op=='checkScanner' else None
+            # Do not hold the library mutex while waiting for Bonjour or a driver.
+            with MUTEX:
+                if getattr(self.server,'stopping',False):raise Conflict('拾题正在退出。')
+                if current and current['status']=='busy' and current['kind']=='scan':
+                    raise Conflict('正在扫描，请稍后再检测设备。')
+                if not SCANNER_QUERY.acquire(blocking=False):raise Conflict('正在检测扫描仪，请稍后重试。')
+            try:
+                result=eng.scanner_query(target)
+            finally:
+                SCANNER_QUERY.release()
+            return self.send(result)
+        if op=='originalImages':
+            return self.send(teacher_batch.images_pdf(raw,params.get('sizes')),'application/pdf')
+        if op=='previewOriginal':
+            if not ORIGINAL_PREVIEWS.acquire(timeout=2):
+                raise Conflict('正在生成原卷预览，请稍后重试。')
+            try:
+                result=teacher_batch.preview_original(params)
+            finally:
+                ORIGINAL_PREVIEWS.release()
+            return self.send(result)
+        if op=='inspectPDF':
+            # A read-only preview. The file stays in the chooser until the user confirms.
+            inspection=teacher_batch.inspect_pdf(raw)
+            inspection['suggestion']=pairing.suggest(params.get('id'),inspection)
+            return self.send(inspection)
+        if op in ('matchReport','previewSources'):
+            import source_ai
+            with MUTEX:
+                if current and current['status']=='busy':raise Conflict('请等待当前任务结束。')
+                state=archive()
+            if op=='previewSources':
+                if not isinstance(params,dict) or type(params.get('rev')) is not int or params['rev']!=state['rev']:
+                    raise Conflict('选框已更新，请重新打开预览。')
+                result=source_ai.preview_sources(params,state)
+                with MUTEX:
+                    if archive()['rev']!=state['rev'] or (current and current['status']=='busy'):
+                        raise Conflict('试卷已更新，请重新打开预览。')
+                return self.send(result)
+            report=source_ai.run(params,state,lambda event:None,None,cached_only=True)
+            return self.send(dict(report=report))
+        if op=='quit':
+            begin_shutdown(self.server)
+            try:self.send({'ok':True})
+            finally:threading.Thread(target=self.server.shutdown).start()
+            return
+        with MUTEX:
+            if getattr(self.server,'stopping',False):
+                raise Conflict('拾题正在退出，请重新打开。')
+            if hasattr(self.server,'lease'):self.server.lease.check()
+            trash.recover(STATE)
+            if op=='save':
+                result=save(params)
+            elif op=='deletePaper':
+                if current and current['status']=='busy':
+                    raise Conflict('已有任务正在进行，请等待完成后再删除。')
+                state=archive()
+                if type(params.get('rev')) is not int or params['rev']!=state['rev']:
+                    raise Conflict('错题本已更新，请重新核对后再删除。')
+                result=trash.delete_paper(STATE,state,params)
+            elif op in ['scan','crop','recognize','recognizeGroup','import','pdf','linkPDF','matchPDF','detach','rename']:
+                if op=='import' and not upload:raise ValueError('请选择图片。')
+                result=start_job(op,params,raw)
+            else:
+                return self.send({},status=404)
+        self.send(result)
+    def do_GET(self):
+        try:self.handle_call()
+        except (ConnectionResetError,BrokenPipeError):pass
+        except Exception as exc:
+            with contextlib.suppress(OSError):
+                self.send({'error':friendly(exc)},status=409 if isinstance(exc,Conflict) else 400)
+    do_POST=do_GET
+
+def existing_session():
+    """A lock file alone does not prove that a previous service still responds."""
+    try:
+        info=read(SESSION)
+        port,token,pid=info['port'],info['token'],info['pid']
+        if not (type(port) is int and 1<=port<=65535 and type(pid) is int and pid>1
+                and isinstance(token,str) and re.fullmatch('[a-zA-Z0-9_-]{43}',token)):
+            return None
+        os.kill(pid,0)
+        with contextlib.closing(http.client.HTTPConnection('127.0.0.1',port,timeout=.65)) as conn:
+            conn.request('GET','/'+token+'/ping')
+            resp=conn.getresponse()
+            if resp.status==200 and json.loads(resp.read(512)).get('ok') is True:
+                return dict(pid=pid,port=port,token=token)
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,http.client.HTTPException):
+        pass
+    return None
+
+def announce(info,owned,desktop):
+    if not desktop:
+        print('拾题已启动，本机端口',info['port'],flush=True)
+        return
+    # One private line for NSTask. Close the pipe so normal output cannot leak
+    # across the handshake or cause SIGPIPE after the host stops reading.
+    print(json.dumps(dict(**info,owned=owned),separators=(',',':')),flush=True)
+    with open(os.devnull,'w') as sink:
+        os.dup2(sink.fileno(),sys.stdout.fileno())
+
+def watch_parent(server):
+    """An unexpected window-host exit must not interrupt a scan or a paid request."""
+    while PARENT_PID!=1 and os.getppid()==PARENT_PID:
+        time.sleep(.5)
+    while True:
+        try:
+            begin_shutdown(server)
+            break
+        except Conflict:
+            time.sleep(.5)
+    server.shutdown()
+
+def main():
+    global key_channel
+    desktop='--desktop' in sys.argv
+    with open(HOME/'service.lock','a',opener=lambda p,flags:os.open(p,flags|os.O_NOFOLLOW,0o600)) as lock,contextlib.ExitStack() as resources:
+        key_channel=None
+        if desktop and '--key-socket' in sys.argv:
+            # The parent passes a private socket as stdin. Move it to a non-inheritable
+            # descriptor before launching any scanner, OCR or PDF subprocesses.
+            if not stat.S_ISSOCK(os.fstat(0).st_mode):
+                raise RuntimeError('无法连接拾题密钥输入框，请重新打开应用。')
+            key_channel=resources.enter_context(os.fdopen(os.dup(0),'r+b',buffering=0))
+            with open(os.devnull,'rb') as source:
+                os.dup2(source.fileno(),0)
+        deadline=time.monotonic()+6
+        while True:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                active=existing_session()
+                if active:
+                    announce(active,False,desktop)
+                    return
+                if time.monotonic()>=deadline:
+                    raise RuntimeError('原有拾题服务尚未就绪。')
+                time.sleep(.12)
+        trash.recover(STATE)
+        with ThreadingHTTPServer(('127.0.0.1',0),Handler) as srv:
+            info=dict(pid=os.getpid(),port=srv.server_port,token=TOKEN)
+            write(SESSION,info)
+            srv.lease=StoreLease(lock,info)
+            try:
+                announce(info,True,desktop)
+                if desktop:threading.Thread(target=watch_parent,args=(srv,),daemon=True).start()
+                srv.serve_forever(poll_interval=.15)
+            except KeyboardInterrupt:pass
+            finally:srv.lease.close()
+
+if __name__=='__main__':
+    try:
+        main()
+    except Exception:
+        sys.exit(START_FAILED)

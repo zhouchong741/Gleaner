@@ -1,0 +1,155 @@
+// Synthetic four-page library, pre-cached predictions. Never run on the live app.
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+const check=(ok,what)=>{if(!ok)throw Error(what)}
+async function until(fn,what){
+ for(let i=0;i<160;i++){
+  if(fn())return
+  await wait(80)
+ }
+ throw Error(what)
+}
+const hit=(sel,doc=document)=>{const b=doc.querySelector(sel);check(b&&!b.disabled,sel);b.click()}
+const shot=async name=>{await wait(350);desktopSend('snapshot',{name});await wait(260)}
+try{
+ const pages=examGroups()[0]
+ check(pages.length===4&&pages.every((p,i)=>p.part===i+1),'order')
+ desktopCommand('papers')
+ check($$('.exam-card').length===1&&$$('.film-item').length===4,'filmstrip')
+ check($('.paper-output [data-do^="paperPDF:"]').textContent.trim()==='导出扫描原卷','scan export label')
+ check($$('.paper-output [data-do^="exam:"]').length===1&&!$('.paper-output .more-list [data-do^="exam:"]'),'duplicate processing')
+ await shot('list')
+ hit('.film-item:nth-child(4)')
+ check(route==='scan'&&scanPage.id===pages[3].id&&!inExam()&&!$('#agree').checked,'pending page 4')
+ hit('.scan-pages .page-number[data-do="openPage:'+pages[1].id+'"]')
+ check(scanPage.id===pages[1].id&&$('#startAI').disabled&&!$('#agree').checked,'pending page 2')
+ hit('.scan-pages [data-do="go:papers"]')
+ hit('.paper-output [data-do^="viewScans:"]')
+ hit('.exam-preview .page-number:nth-child(2)')
+ hit('[data-do="examView:识别正文"]')
+ check(focus.page===pages[1].id&&$('.exam-toolbar .exam-name').textContent===pages[0].title,'pending scan viewer')
+ check(!$('.exam-work .more-trigger,.exam-summary,.exam-work [data-do^="again:"]'),'viewer leaked batch actions')
+ hit('.exam-toolbar [data-do="go:papers"]')
+ hit('.paper-output [data-do^="exam:"]')
+ check($$('.exam-sheet').length===1&&$$('.exam-preview .page-number').length===4&&!$('.exam-side'),'paginated scans')
+ check(!$('.exam-sheet .more-trigger'),'duplicate menu')
+ await shot('whole')
+ hit('.exam-preview .page-number:nth-child(3)')
+ hit('[data-do="examView:扫描原卷"]')
+ hit('[data-do="examView:识别正文"]')
+ await wait(250)
+ check(focus.page===pages[2].id&&$('.exam-sheet').dataset.page===pages[2].id,'jump third')
+ hit('[data-do^="confirmExam:"]')
+ check($('#runExam').disabled,'confirmation before billing')
+ await shot('confirm')
+ hit('.modfoot [data-do=close]')
+ hit('.exam-title .more-trigger')
+ check($('.exam-title .more-list [data-do^="paperPDF:"]').getClientRects().length,'scan menu')
+ hit('.exam-title [data-do^="paperPDF:"]')
+ check($('#mod-title').textContent==='导出扫描原卷','scan export dialog title')
+ check($('.dialog')&&$('.dialog').textContent.includes('卷头'),'local export warning')
+ hit('[data-do^="savePaper:"]')
+ await until(()=>!busy,'export stuck')
+ check($('#toast').textContent.includes('已导出整卷 PDF'),'original PDF failure')
+ hit('[data-do^="again:"]')
+ check(scanForm.group===pages[0].group&&$('.continue-box').textContent.includes('第 5 页'),'continuation')
+ await wait(2500)
+ progress('正在进行 300 dpi 彩色扫描',{kind:'scan',part:5,stage:'scan',percent:46,started:Date.now()-8000})
+ check($('.work-track').getAttribute('aria-valuenow')==='46','real percentage')
+ await shot('meter')
+ progress('正在用 Apple Vision 定位正文，排除卷头并核对文字',{kind:'scan',part:5,stage:'ocr'})
+ check(!$('.work-track').hasAttribute('aria-valuenow'),'unmeasured OCR')
+ await shot('ocr')
+ $('#working').remove()
+ hit('.continue-box .btn')
+ hit('[data-do^="confirmExam:"]')
+ check(pages.every(p=>p.title==='数学单元练习（合成样例）'),'expected synthetic input')
+ hit('#batchAgree')
+ hit('#runExam')
+ const readyFrame=()=>$('#editor')?.contentDocument?.querySelector('#cards .card')
+ await until(()=>!busy&&route==='spark'&&readyFrame(),'batch replay')
+ check(ready().length===4&&current.part===1,'review first')
+ const frame=$('#editor').contentDocument
+ check(!frame.querySelector('#previewBtn').getClientRects().length,'duplicate preview')
+ check(!$('.exam-editor-bar .more-trigger')&&$('.exam-editor-bar .source-button'),'unexpected review actions')
+ check($$('.proof-actions button').length===3&&$$('.proof-actions button').every(b=>b.disabled),'output before confirmation')
+ await shot('review')
+ // Save only the draft, even before the normal autosave timer fires.
+ hit('#all',frame)
+ const send=request
+ try{
+  request=(op,...args)=>op==='save'?Promise.reject(Error('测试保存失败')):send(op,...args)
+  hit('.page-turn[aria-label="下一页"]')
+  await until(()=>$('.task-error')&&!busy,'failed write not reported')
+  check(current.id===pages[0].id&&$('#editor').contentDocument===frame&&!$('#editor').inert&&dirty,'lost page after failed write')
+  hit('.task-error [data-do="close"]')
+ }finally{request=send}
+ hit('.page-turn[aria-label="下一页"]')
+ await until(()=>current.id===pages[1].id&&readyFrame(),'draft turn')
+ const snapshot=(await request('library')).data.pages
+ check(snapshot[pages[0].id].draft[0].ok&&snapshot[pages[0].id].boxes.length===0,'draft lost or committed')
+ check(!draft(current)[0].ok,'draft transferred across pages')
+ hit('.page-turn[aria-label="上一页"]')
+ await until(()=>current.id===pages[0].id&&readyFrame(),'return first')
+ check(readyFrame().querySelector('.toggle.done'),'saved draft not shown')
+ hit('#cards .card .toggle',$('#editor').contentDocument)
+ for(let i=1;i<=4;i++){
+  await until(()=>current?.part===i&&readyFrame(),'review '+i)
+  const doc=$('#editor').contentDocument
+  const finishText=()=>doc.querySelector('#finish').textContent.trim()
+  check(!$('.dialog')&&!doc.querySelector('dialog[open]'),'unexpected dialog on page '+i)
+  if(i<4)check(finishText()==='确认并继续','continue label '+i)
+  else{
+   check(finishText()==='完成校对','last page label before confirming')
+   hit('#all',doc)
+   check(finishText()==='完成校对','last page label after confirming')
+  }
+  if(i===2){
+   hit('.proof-actions .output-scope')
+   await until(()=>$('.mixed-preview .more-trigger'),'preview from review')
+   check($('.mixed-preview .output-info').textContent.includes('1 题'),'only committed page in exam preview')
+   hit('.mixed-preview .more-trigger')
+   hit('.mixed-preview [data-do^="singlePreview:"]')
+   await until(()=>$('.mixed-preview .mix-only'),'page preview')
+   check($('.output-info').textContent.includes('本页'),'single preview')
+   hit('.mixed-preview .modhead [data-do=close]')
+  }
+  hit('#finish',doc)
+  if(i<4)await until(()=>current?.part===i+1,'advance')
+ }
+ await until(()=>!saving&&!dirty&&data.boxes.length===4&&readyFrame(),'save all pages')
+ const saved=(await request('library')).data.pages
+ for(const p of pages){
+  const entry=saved[p.id]
+  check(entry.draft==null&&entry.boxes.length===1&&entry.boxes[0].ok,'page not committed '+p.part)
+ }
+ await shot('completed')
+ check(route==='spark'&&current.id===pages[3].id,'left final review page')
+ check(!$('.dialog')&&!$('#editor').contentDocument.querySelector('dialog[open]'),'automatic preview after finish')
+ check($$('.proof-actions button').length===3&&$$('.proof-actions button').every(b=>!b.disabled),'missing outputs after finish')
+ check($('.proof-actions .output-scope').textContent.includes('4 题'),'stale preview count')
+ hit('.proof-actions .output-scope')
+ await until(()=>$('.practice-preview .sheet-page'),'manual preview')
+ check($('.practice-preview .output-info').textContent.includes('4 题'),'all four pages in manual preview')
+ await shot('reviewed')
+ hit('.practice-preview .more-trigger')
+ hit('.practice-preview [data-do^="examQuiz:"]')
+ check(quiz.keys.length===4&&quiz.keys.every((k,i)=>get(k).pid===pages[i].id),'group quiz order')
+ desktopCommand('papers')
+ check($$('.paper-output [data-do^="previewExam:"]').length===1,'duplicate preview')
+ check(!$('.paper-output .more-list [data-do^="exam:"],.paper-output .more-list [data-do^="examQuiz:"]'),'duplicate overview or layout')
+ check(!$('.paper-output [data-do^="correct:"]'),'duplicate review action')
+ hit('.film-item:nth-child(3)')
+ await until(()=>route==='spark'&&current.id===pages[2].id&&readyFrame(),'thumbnail lost target page')
+ check(!$('.exam-work')&&$('.page-number[aria-current]').textContent==='3','direct page 3')
+ hit('.exam-editor-bar [data-do="go:papers"]')
+ hit('.paper-output [data-do^="runInfo:"]')
+ hit('.dialog .page-number:nth-child(4)')
+ check($('.dialog h4').textContent===pageName(pages[3]),'recognition report page')
+ closeDialog()
+ hit('.paper-output [data-do^="viewScans:"]')
+ check(inExam()&&$('.exam-sheet img').src.includes('original.jpg'),'optional scans')
+ check($('.exam-toolbar .exam-name')&&!$('.exam-title,.exam-work .more-trigger,.exam-summary'),'unexpected viewer actions')
+ hit('[data-do="examView:空白卷"]')
+ check($$('.exam-stream>.sheet-img').length===1&&!$('.exam-sheet .more-trigger'),'blank sheets')
+ return 'OK'
+}catch(e){return 'Exam check '+String(e.message).slice(0,100)}
