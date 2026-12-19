@@ -21,6 +21,7 @@ PARENT_PID=os.getppid()
 START_FAILED='本机拾题服务未能启动，请检查应用及资料目录权限后重试。'
 try:
     import engine as eng
+    import backup
     import trash
     import batch
     import teacher_batch
@@ -46,7 +47,7 @@ def webapp():
     def content(file):return file.read_text(encoding='utf-8')
     styles='\n'.join(content(f) for f in [demo/'design.css',demo/'scrollbars.css',demo/'print.css',HERE/'live.css',HERE/'exam.css',HERE/'sources.css',HERE/'practice.css',HERE/'mix.css',HERE/'quiz-view.css',HERE/'more.css'])
     desktop=[f for f in (HERE/'print-native.js',HERE/'desktop.js') if f.is_file()]
-    scripts='\n;\n'.join(content(f) for f in [demo/'scrollbars.js',demo/'print.js',demo/'picker.js',*desktop,HERE/'app.js',HERE/'exam.js',HERE/'sources.js',HERE/'original-print.js',HERE/'source-review.js',HERE/'practice.js',HERE/'ai-print.js',HERE/'mix.js',HERE/'quiz-view.js',HERE/'more.js',HERE/'live.js'])
+    scripts='\n;\n'.join(content(f) for f in [demo/'scrollbars.js',demo/'print.js',demo/'picker.js',*desktop,HERE/'app.js',HERE/'exam.js',HERE/'sources.js',HERE/'original-print.js',HERE/'source-review.js',HERE/'practice.js',HERE/'ai-print.js',HERE/'mix.js',HERE/'quiz-view.js',HERE/'more.js',HERE/'backup.js',HERE/'live.js'])
     return content(HERE/'shell.html').replace('@STYLE@',styles).replace('@ART@',content(demo/'hero.svg')).replace('@CODE@',scripts)
 
 def archive():
@@ -152,7 +153,7 @@ def perform(kind,params,raw,progress):
     if kind=='rename':return eng.rename(ident,params['title'])
     raise ValueError('不支持的任务')
 
-def start_job(kind,params,raw):
+def start_job(kind,params,raw,backups=None):
     global current
     with MUTEX:
         if current and current['status']=='busy':raise Conflict('已有任务正在进行，请等待完成。')
@@ -173,18 +174,37 @@ def start_job(kind,params,raw):
     def work():
         try:
             result=perform(kind,params,raw,report)
-            job.update(result=result,status='done')
+            finished=dict(result=result,status='done')
         except Exception as exc:
-            job.update(status='error',message=friendly(exc))
+            finished=dict(status='error',message=friendly(exc))
+        with MUTEX:
+            # A partially completed multi-page job can leave valid pages too.
+            if backups:backups.changed()
+            job.update(finished)
     threading.Thread(target=work,daemon=True).start()
     return dict(job=jid)
 
 def begin_shutdown(server):
     # Serialize the last write and the change to "stopping" with job admission.
     with MUTEX:
+        if getattr(server,'stopping',False):return
         if current and current['status']=='busy':
             raise Conflict('任务进行中，请稍后再退出。')
+        backups=getattr(server,'backups',None)
+        if backups and backups.phase=='restore':
+            raise Conflict('正在恢复资料，请稍后再退出。')
         server.stopping=True
+
+def backup_timer(server):
+    while not server.stop_backups.wait(2):
+        with MUTEX:
+            if getattr(server,'stopping',False):return
+            if current and current['status']=='busy':continue
+            try:
+                if not server.lease.owns_path():continue
+                server.backups.tick()
+            except Exception:
+                server.backups.error='自动备份暂时不可用，请检查资料位置与磁盘权限。'
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*_):pass
@@ -213,7 +233,12 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts)<2 or not hmac.compare_digest(parts[0].encode(),TOKEN.encode()):
             return self.send({'error':'访问凭证已失效，请双击「拾题」重新打开。'},status=403)
         op=parts[1]
+        backups=getattr(self.server,'backups',None)
         if self.command=='GET':
+            if op=='backupStatus':
+                with MUTEX:
+                    status=backups.status() if backups else backup.unavailable()
+                return self.send(status)
             if op=='library':
                 with MUTEX:
                     if hasattr(self.server,'lease'):self.server.lease.check()
@@ -302,6 +327,12 @@ class Handler(BaseHTTPRequestHandler):
             trash.recover(STATE)
             if op=='save':
                 result=save(params)
+                if backups:backups.changed()
+            elif op in ('backupToggle','backupNow','backupHistory','backupRestore'):
+                if not backups:raise RuntimeError('请在正式版中配置本机备份。')
+                if current and current['status']=='busy' and op in ('backupNow','backupRestore'):
+                    raise Conflict('请等待当前试卷任务完成。')
+                result=backups.action(op,params)
             elif op=='deletePaper':
                 if current and current['status']=='busy':
                     raise Conflict('已有任务正在进行，请等待完成后再删除。')
@@ -309,9 +340,10 @@ class Handler(BaseHTTPRequestHandler):
                 if type(params.get('rev')) is not int or params['rev']!=state['rev']:
                     raise Conflict('错题本已更新，请重新核对后再删除。')
                 result=trash.delete_paper(STATE,state,params)
+                if backups:backups.changed()
             elif op in ['scan','crop','recognize','recognizeGroup','import','pdf','linkPDF','matchPDF','detach','rename']:
                 if op=='import' and not upload:raise ValueError('请选择图片。')
-                result=start_job(op,params,raw)
+                result=start_job(op,params,raw,backups)
             else:
                 return self.send({},status=404)
         self.send(result)
@@ -394,12 +426,29 @@ def main():
             info=dict(pid=os.getpid(),port=srv.server_port,token=TOKEN)
             write(SESSION,info)
             srv.lease=StoreLease(lock,info)
+            srv.backups=None
+            srv.stop_backups=threading.Event()
             try:
+                if desktop and key_channel is not None and os.environ.get('SHITI_DESKTOP_BACKUP')=='1':
+                    try:
+                        srv.backups=backup.Backups(HOME,MUTEX,strict=eng.REQUIRE_HOME)
+                    except (OSError,ValueError,RuntimeError):
+                        # A missing/invalid backup configuration must not block local use.
+                        srv.backups=None
+                    if srv.backups and srv.backups.ready:
+                        threading.Thread(target=backup_timer,args=(srv,),daemon=True).start()
                 announce(info,True,desktop)
                 if desktop:threading.Thread(target=watch_parent,args=(srv,),daemon=True).start()
                 srv.serve_forever(poll_interval=.15)
             except KeyboardInterrupt:pass
-            finally:srv.lease.close()
+            finally:
+                srv.stop_backups.set()
+                try:
+                    with MUTEX:
+                        if (srv.backups and srv.lease.owns_path()
+                                and not (current and current['status']=='busy')):
+                            srv.backups.tick(exiting=True)
+                finally:srv.lease.close()
 
 if __name__=='__main__':
     try:

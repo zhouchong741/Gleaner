@@ -1,0 +1,171 @@
+// The local service owns all backup settings. Never put them in the library
+// being backed up or pass a user-supplied path to the native storage picker.
+const backupUI=(()=>{
+ const phases={backup:'正在加密备份',history:'正在读取历史版本',restore:'正在下载并恢复',retention:'正在整理历史版本'}
+ let status=null,pending='',readError='',actionError='',timer,sequence=0
+ const visible=()=>$('#backupPanel')||$('#backupList')
+ const running=()=>!!pending||!!(status&&status.phase!=='idle')
+ const canRun=()=>status?.configured&&!running()&&!readError
+ const versions=()=>Array.isArray(status?.snapshots)?status.snapshots.filter(s=>/^[a-f0-9]{64}$/.test(s?.id)):[]
+ const date=value=>{
+  const d=new Date(value)
+  return isNaN(d)?'时间未知':d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes())
+ }
+ const size=n=>{
+  if(!Number.isFinite(n)||n<0)return '大小未知'
+  const i=n<1024?0:Math.min(4,Math.floor(Math.log(n)/Math.log(1024)))
+  return (n/1024**i).toFixed(i?1:0)+' '+['B','KB','MB','GB','TB'][i]
+ }
+ function panel(){
+  queueMicrotask(()=>{paint();poll()})
+  return `<section class="panel row backup-panel" id="backupPanel" aria-labelledby="backupTitle">
+   <span class="tile purple">${icon('clock',24)}</span>
+   <div class="backup-copy">
+    <div class="row"><h3 id="backupTitle">备份与恢复</h3><span id="backupBadge" class="tag">正在读取</span></div>
+    <p id="backupLast"></p>
+   </div>
+   <div class="row backup-actions">
+    <button id="backupToggle" data-do="backupToggle" role="switch" aria-checked="true" disabled>自动备份<i></i></button>
+    ${btn('backupHistory','历史版本','','','id="backupHistory" disabled')}
+    ${btn('backupNow','立即备份','','primary','id="backupNow" disabled')}
+   </div>
+   ${feedback()}
+  </section>`
+ }
+ function feedback(){
+  return `<div class="backup-feedback" role="status">
+   <p data-backup-message></p>
+   <div class="backup-ready" hidden><p></p>${btn('backupSwitch','切换到恢复的资料库','folder','soft')}</div>
+  </div>`
+ }
+ function describe(){
+  if(readError)return ['读取失败',readError,'orange']
+  if(!status)return ['正在读取','']
+  const {configured,enabled,phase,dirty,last,error,message,nextAt}=status
+  const when=enabled&&nextAt>Date.now()?date(nextAt):''
+  if(!configured)return ['未配置',message||error||'请先在这台 Mac 上配置备份位置和凭据。']
+  if(pending)return ['正在提交','']
+  if(actionError)return ['操作失败',actionError,'orange']
+  if(phase!=='idle')return [phases[phase]||'处理中',message,'purple']
+  if(error)return ['操作失败',error+(when?'　预计 '+when+' 重试。':''),'orange']
+  if(dirty)return ['待备份',when?'预计 '+when+' 自动备份。':enabled?'有新改动等待备份。':'自动备份已关闭，可立即手动备份。','purple']
+  if(!last)return ['尚未备份',message]
+  return ['已备份',message,'green']
+ }
+ function text(el,value){
+  if(el.textContent!==(value||''))el.textContent=value||''
+ }
+ function paint(){
+  if(!visible())return
+  const [label,note,color='']=describe()
+  const last=status?.last,ready=status?.restored
+  if($('#backupPanel')){
+   text($('#backupBadge'),label)
+   $('#backupBadge').className='tag '+color
+   text($('#backupLast'),last?'最近备份　'+date(last.time)+' · '+size(last.size):'试卷和错题记录加密后备份')
+   $('#backupToggle').setAttribute('aria-checked',String(status?.enabled!==false))
+   $('#backupToggle').disabled=$('#backupHistory').disabled=!canRun()
+   $('#backupNow').disabled=pending!==''||(!readError&&!canRun())
+   text($('#backupNow'),readError?'重新读取':status?.error||actionError?'重新备份':'立即备份')
+  }
+  if($('.backup-confirm')){
+   const button=$('.backup-confirm .primary')
+   const id=button.dataset.do.split(':')[1]
+   button.disabled=!canRun()||!versions().some(s=>s.id===id)
+   text($('#backupConfirmNotice'),button.disabled?(readError||'备份状态已改变，请返回历史版本重新选择。'):'')
+  }
+  for(const el of $$('.backup-feedback')){
+   const message=el.querySelector('[data-backup-message]')
+   text(message,el.closest('.backup-history')&&running()?[label,note].filter(Boolean).join(' · '):note)
+   message.classList.toggle('backup-error',color==='orange')
+   const row=el.querySelector('.backup-ready')
+   row.hidden=!ready||!/^[a-f0-9]{32}$/.test(ready.key)||status.phase==='restore'
+   if(!row.hidden){
+    text(row.querySelector('p'),'已恢复到新目录，当前资料库未切换。'+ready.path)
+    row.querySelector('button').disabled=!canRun()
+   }
+  }
+  const list=$('#backupList')
+  if(!list)return
+  $('#backupRefresh').disabled=running()&&!readError
+  const items=versions()
+  const html=items.map(s=>`<button type="button" class="backup-version" data-do="backupPick:${esc(s.id)}">
+   <span><strong>${esc(date(s.time))}</strong><small>${esc(s.source||'')} · ${esc(size(s.size))} · ${esc(s.id.slice(0,8))}</small></span>
+   <span>恢复… ${icon('next',15)}</span></button>`).join('')||
+   (running()||readError||actionError||status?.error?'':'<p>暂无历史版本。</p>')
+  // Polling must not replace a focused button or reset the scroll position.
+  if(list.rendered!==html){list.innerHTML=html;list.rendered=html}
+  for(const button of list.querySelectorAll('button'))button.disabled=!canRun()
+ }
+ function schedule(){
+  clearTimeout(timer)
+  if(visible())timer=setTimeout(poll,running()?1000:6000)
+ }
+ async function poll(){
+  if(!visible()||pending)return
+  const seq=++sequence
+  try{
+   const value=await request('backupStatus')
+   if(seq!==sequence)return
+   status=value
+   readError=''
+  }catch(e){
+   if(seq===sequence)readError=e.message
+  }finally{
+   if(seq===sequence){paint();schedule()}
+  }
+ }
+ function history(){
+  modal('历史版本',`<div class="splitrow"><p>保留最近 30 天、12 周和 12 个月的备份版本。</p>
+   ${btn('backupRefresh','刷新','reset','link','id="backupRefresh"')}</div>
+   ${feedback()}<div id="backupList"></div>`,
+   btn('close','关闭'),'backup-history')
+  paint()
+ }
+ function confirmRestore(item){
+  modal('恢复到新目录？',`<h4>${esc(date(item.time))} · ${esc(size(item.size))}</h4>
+   <p>${esc(item.source||'')} · 版本 ${esc(item.id.slice(0,8))}</p>
+   <p class="block">确认后下载并解密这份备份。恢复会创建独立的资料库，保留当前资料，完成后可自行选择是否切换。</p>
+   <p class="helper">切换后，新目录的自动备份默认暂停，可在设置中重新开启。</p>
+   <p class="backup-error" id="backupConfirmNotice" role="status"></p>`,
+   btn('backupBack','取消')+btn('backupRestore:'+item.id,'确认恢复','','primary'),'small backup-confirm')
+  $('.backup-confirm [data-do="backupBack"]').focus()
+ }
+ async function action(name,id){
+  if(busy||pending)return
+  if(name==='backupBack')return history()
+  if(readError)return poll()
+  if(!canRun())return
+  let params={}
+  switch(name){
+   case 'backupToggle':params.enabled=!status.enabled;break
+   case 'backupHistory':case 'backupRefresh':name='backupHistory';if(!$('#backupList'))history();break
+   case 'backupPick':{
+    const item=versions().find(s=>s.id===id)
+    if(item)return confirmRestore(item)
+    return history()
+   }
+   case 'backupRestore':
+    if(!$('.backup-confirm')||!versions().some(s=>s.id===id))return history()
+    params.id=id
+    history()
+    break
+   case 'backupSwitch':case 'backupNow':break
+   default:return
+  }
+  sequence++
+  clearTimeout(timer)
+  pending=name
+  actionError=''
+  paint()
+  try{
+   if(['backupNow','backupRestore','backupSwitch'].includes(name))await flush()
+   if(name==='backupSwitch'){
+    const key=status.restored?.key
+    if(/^[a-f0-9]{32}$/.test(key)&&!desktopSend('backupSwitch',{key}))throw Error('请在拾题桌面版切换资料库。')
+   }else status=await request(name,params)
+  }catch(e){actionError=e.message}
+  finally{pending='';paint();schedule()}
+ }
+ return {panel,action}
+})()

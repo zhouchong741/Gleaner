@@ -187,6 +187,7 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
 #ifdef SHITI_QA
     env[@"SHITI_HOME"]=self.dataHome;
 #else
+    if([bundle.bundleIdentifier isEqual:@"local.paper.shiti"])env[@"SHITI_DESKTOP_BACKUP"]=@"1";
     if(self.customHome){
         env[@"SHITI_HOME"]=self.dataHome;
         env[@"SHITI_REQUIRE_HOME"]=@"1";
@@ -334,6 +335,23 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
         }];
     }];
 }
+- (void)confirmRestoredLibrary:(id)key {
+    if(self.window.attachedSheet || self.switching || ![NSBundle.mainBundle.bundleIdentifier isEqual:@"local.paper.shiti"])return;
+    if(!self.owned){[self storageProblem:@"请先关闭其他拾题窗口，再重新打开拾题。"];return;}
+    NSString *path=ShitiRestoredPath(NSHomeDirectory(),key);
+    if(!path){[self storageProblem:@"找不到有效的恢复目录，请重新恢复备份。"];return;}
+    if([path isEqual:self.dataHome]){[self storageProblem:@"已在使用这份恢复资料。"];return;}
+    NSString *problem=ShitiCheckLibrary(path);
+    if(problem){[self storageProblem:problem];return;}
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=@"切换到恢复的资料库？";
+    alert.informativeText=[NSString stringWithFormat:@"备份已恢复到独立资料库。拾题会保存当前更改，保留原目录及其资料。切换后，两份资料不会自动同步。\n\n%@",path];
+    [alert addButtonWithTitle:@"取消"];
+    [alert addButtonWithTitle:@"切换资料库"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+        if(response==NSAlertSecondButtonReturn)[self switchLibrary:path copyCurrent:NO];
+    }];
+}
 #endif
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     [self menus];
@@ -456,6 +474,8 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
 #ifndef SHITI_QA
     }else if(([name isEqual:@"storageCopy"] || [name isEqual:@"storageSwitch"]) && self.ready && !self.closing){
         [self chooseLibrary:[name isEqual:@"storageCopy"]];
+    }else if([name isEqual:@"backupSwitch"] && self.ready && !self.closing){
+        [self confirmRestoredLibrary:payload[@"key"]];
 #endif
     }else if([name isEqual:@"exportPaper"] && self.ready && !self.closing){
         ShitiExportPaper(self.window,payload[@"ids"],self.dataHome,^(NSString *message){

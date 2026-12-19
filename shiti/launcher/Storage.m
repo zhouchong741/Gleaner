@@ -15,6 +15,21 @@ static BOOL regularFile(NSString *path) {
     return !lstat(path.fileSystemRepresentation,&st) && S_ISREG(st.st_mode);
 }
 
+static NSString *const restoreRoot=@"Library/Application Support/拾题备份/恢复";
+
+NSString *ShitiRestoredPath(NSString *userHome, id key) {
+    if(![key isKindOfClass:NSString.class] || [key length]!=32)return nil;
+    NSCharacterSet *invalid=[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet;
+    if([key rangeOfCharacterFromSet:invalid].location!=NSNotFound || !directory(userHome))return nil;
+    NSString *path=userHome;
+    // lstat each component, including the key. Reject redirected parent folders.
+    for(NSString *component in [restoreRoot.pathComponents arrayByAddingObject:key]){
+        path=[path stringByAppendingPathComponent:component];
+        if(!directory(path))return nil;
+    }
+    return path;
+}
+
 // Check the entire tree, including hidden entries, before opening or copying.
 // A nested link could route future writes to a different library.
 static BOOL safeTree(NSString *path, BOOL optional) {
@@ -41,6 +56,10 @@ static NSString *checkTrees(NSString *home) {
 }
 
 NSString *ShitiCheckLibrary(NSString *home) {
+    // Recheck after waiting for the old service and on subsequent launches.
+    if([home.stringByDeletingLastPathComponent isEqual:[NSHomeDirectory() stringByAppendingPathComponent:restoreRoot]] &&
+       ![ShitiRestoredPath(NSHomeDirectory(),home.lastPathComponent) isEqual:home])
+        return @"恢复目录已更改或不可用，请重新恢复备份。";
     if(!directory(home) || !directory([home stringByAppendingPathComponent:@"papers"]))
         return @"找不到资料目录或其中的 papers 文件夹。请连接原磁盘或重新选择资料库。";
     NSString *archive=[home stringByAppendingPathComponent:@"archive.json"];

@@ -1,4 +1,4 @@
-# 拾题 Gleaner · macOS 1.10.0
+# 拾题 Gleaner · macOS 1.11.0
 
 拾题把纸质试卷整理成本机错题本。可以通过 USB 或局域网扫描，也可以导入图片，校对识别结果，再选题组卷和导出 PDF。
 
@@ -150,6 +150,22 @@
 - 应用位于 `/Applications/拾题.app`，内含界面、本地扫描和 OCR 组件、Python 运行环境及 PDF 工具。当前版本为这台 Intel Mac 本机构建和签名，未做 Apple 公证。更新应用时请先按 ⌘Q 退出并备份资料。
 
 
+## 自动备份与历史恢复
+
+进入「系统设置 → 备份与恢复」查看当前资料库的自动备份开关、最近一次快照时间、资料大小和待备份状态。未配置本机备份工具时，仍可正常使用本机资料。
+
+- **自动备份**　主资料库默认开启。扫描、导入、识别、校对、删除或保存修改后，等最后一次更改满 5 分钟并且没有试卷任务时备份。正常退出时有待备份的改动，也会尝试制作快照。上传使用独立进程，可以在退出后继续。失败时保留待备份状态，应用运行时每 5 分钟重试，退出期间未完成的改动在下次启动时重新检查。
+- **立即备份**　即使关闭自动备份也可使用。程序先保存待写入的校对记录，短暂锁定本机写入，校验并复制一份资料到本机私有临时目录，再由 Restic 加密、去重并通过 SFTP 上传。制作副本期间需要约一份资料库的本机空间。上传完成后清理临时副本。提交后仍可继续使用拾题，后续更改会单独记录。
+- **恢复**　打开「历史版本」，核对来源、日期、大小和快照编号，选择一个版本并确认。下载完成后检查文件和资料结构，恢复到 `~/Library/Application Support/拾题备份/恢复/` 下的独立目录。只有再次确认「切换到恢复的资料库」才会切换，当前目录仍保留。可用「资料存储位置 → 切换资料库」回到原位置。新目录默认暂停自动上传。
+- **保留策略**　按本机资料库分别保留最近 30 个有备份的日、12 个周、12 个月各自的最后一个版本，取并集。每库快照不超过 30 份时全部保留。仅在成功备份后核对和整理，历史记录整理失败会提示。不会自动执行 `prune` 回收仓库数据块。
+- **范围**　仅包含 `archive.json`、`papers/` 和资料库内的 `废纸篓/`。系统废纸篓、单独导出的文件、钥匙串、服务会话和应用本身均不随资料恢复。资料按本机路径分组，移动目录后需重新核对开关。
+
+### 开发者配置
+
+正式版读取本机已初始化的 Restic 仓库。程序使用 `~/.local/share/gleaner/restic` 和 `~/.config/gleaner/` 下的 `ssh_config`、`known_hosts`、`backup_ed25519`、`restic-password`。SSH 别名为 `gleaner-storage`，远端目录为 `/repo`，须配置受限 SFTP 账号、独立私钥和固定主机公钥。凭据应只允许本人读写，程序文件只允许本人执行。请在安全位置另存解密密码和登录凭据，丢失解密密码可能导致备份无法恢复。
+
+用 `~/.config/gleaner/primary-library` 的单行绝对路径指定主资料库，应用将沿用该库的历史标签。其他目录单独分组，首次需手动启用。仓库和配置文件均由本机管理员准备，源码、安装包和验收版不包含个人配置。验收版不会连接真实备份仓库。
+
 ## 从源码构建
 
 已在 Intel Mac 上验证。目标系统为 macOS 14 或更高版本，需要 Xcode 命令行工具和可重定位的 Python 3 运行环境。`shiti/launcher/runtime_build.py` 从 Python 的基础安装目录复制标准库、NumPy、Pillow、pypdfium2 及其依赖。请确认这些包已安装在该环境的基础目录，并将 `SHITI_BUILD_PYTHON` 设为对应解释器的绝对路径。
@@ -163,6 +179,7 @@ export SHITI_HOME="$(mktemp -d)"
 "$SHITI_BUILD_PYTHON" -B -m unittest discover -s ai
 unset SHITI_HOME
 zsh shiti/launcher/build.zsh --qa
+SHITI_QA_SCRIPT="$PWD/shiti/launcher/backup-ui-test.js" zsh shiti/launcher/check.zsh
 SHITI_QA_SCRIPT="$PWD/shiti/launcher/storage-ui-test.js" zsh shiti/launcher/check.zsh
 SHITI_QA_SCRIPT="$PWD/shiti/launcher/scanner-test.js" zsh shiti/launcher/check.zsh
 zsh shiti/launcher/exam-check.zsh

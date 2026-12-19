@@ -451,6 +451,7 @@ function keyControls(compact=false){
 function settings(){
  return `${lead('偏好设置','修改会自动保存到本机。')}
  ${keyControls()}
+ ${backupUI.panel()}
  <div class="settings-grid"><section class="panel">${head('学生与复习')}
  <label class="control"><span>学生昵称 · 会印在练习卷上</span><input id="student" maxlength="12" value="${esc(data.name)}" placeholder="输入昵称"></label>
  <div class="settings-row">未掌握的题目<select id="days" aria-label="复习间隔">${[1,2,3,7].map(v=>opt(v,v+' 天后再练',data.days)).join('')}</select></div></section>
@@ -708,6 +709,7 @@ function cropDialog(pdf=false){
 
 
 async function handleLive(a,k){
+ if(a.startsWith('backup'))return backupUI.action(a,k)
  switch(a){
   case 'storageSettings':return storageSettings()
   case 'storageCopy':case 'storageSwitch':case 'storageReveal':desktopSend(a);break

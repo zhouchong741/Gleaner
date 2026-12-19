@@ -177,6 +177,99 @@ server.main()
         self.assertIn('未能启动',err.decode())
         self.assertNotIn(str(self.home),err.decode())
 
+    def test_backup_roundtrip_and_exit_worker(self):
+        # Exercise actual child processes with a disposable home and offline transport.
+        root=self.home.parent.resolve()
+        self.env.update(HOME=str(root),SHITI_DESKTOP_BACKUP='1',SHITI_REQUIRE_HOME='1')
+        (self.home/'papers').mkdir(parents=True)
+        (self.home/'archive.json').write_text('{"rev":0,"data":{}}')
+        tool=root/'.local/share/gleaner/restic'
+        tool.parent.mkdir(parents=True)
+        config=root/'.config/gleaner'
+        config.mkdir(parents=True)
+        (config/'primary-library').write_text(str(self.home.resolve()))
+        for leaf in ['ssh_config','backup_ed25519','restic-password','known_hosts']:
+            (config/leaf).write_text('fixture')
+            (config/leaf).chmod(0o600)
+        tool.write_text("""#!/usr/bin/python3
+from pathlib import Path
+import sys, json, time
+base=Path.home()
+args=sys.argv[1:]
+rows=base/'fixtures'
+if 'backup' in args:
+    assert not (Path.cwd()/'session.json').exists()
+    assert not (Path.cwd()/'service.lock').exists()
+    state=json.loads(Path('archive.json').read_text())
+    ident=str(state['rev']+1)*64
+    info=dict(id=ident, time='2026-01-01T00:00:00Z', tags=['gleaner'], hostname='gleaner-mac',
+              paths=[str(Path.cwd()/name) for name in ['archive.json','papers']],
+              summary=dict(total_bytes_processed=123))
+    if state['rev']:
+        stop=time.monotonic()+12
+        while not (base/'continue').exists() and time.monotonic()<stop:
+            time.sleep(.05)
+    rows.write_text(json.dumps([info]))
+    print(json.dumps(dict(message_type='summary',snapshot_id=ident)))
+elif 'snapshots' in args:
+    print(rows.read_text() if rows.exists() else '[]')
+elif 'restore' in args:
+    assert '--verify' in args
+    target=Path(args[args.index('--target')+1])
+    (target/'archive.json').write_text(json.dumps(dict(rev=0,data={})))
+    (target/'papers').mkdir()
+else:
+    raise SystemExit(2)
+""")
+        tool.chmod(0o700)
+
+        def boot():
+            host,child=socket.socketpair()
+            self.addCleanup(host.close)
+            with child:
+                proc=self.launch(APP+['--desktop','--key-socket'],child)
+            return proc,self.hello(proc)
+
+        def idle(info):
+            deadline=time.monotonic()+16
+            while time.monotonic()<deadline:
+                status=self.request(info,'backupStatus')
+                if status['phase']=='idle':
+                    self.assertFalse(status['error'],status['error'])
+                    return status
+                time.sleep(.08)
+            self.fail('Backup service still busy')
+
+        proc,info=boot()
+        self.assertTrue(self.request(info,'backupStatus')['enabled'])
+        self.request(info,'backupStatus',expected=200)
+        self.request(info,'backupRestore',dict(id='f'*64),expected=400)
+        self.request(info,'backupToggle',dict(enabled='yes'),expected=400)
+        self.request(info,'backupNow',{})
+        self.assertEqual(idle(info)['last']['id'],'1'*64)
+        self.request(info,'backupHistory',{})
+        self.assertEqual(idle(info)['snapshots'][0]['source'],'当前资料库')
+        self.request(info,'backupRestore',dict(id='1'*64))
+        restored=Path(idle(info)['restored']['path'])
+        self.assertEqual(restored.parent,root/'Library/Application Support/拾题备份/恢复')
+        self.assertTrue((restored/'archive.json').is_file())
+        self.request(info,'save',dict(rev=0,data=dict(pages={},notes={},corrections={})))
+        pending=self.request(info,'backupStatus')
+        self.assertTrue(pending['dirty'])
+        self.assertGreater(pending['nextAt']/1000,time.time()+285)
+        self.request(info,'quit',{})
+        self.assertEqual(proc.wait(timeout=5),0)
+        # Network is still held at the gate. A new app must be able to open immediately.
+        proc,info=boot()
+        self.assertEqual(self.request(info,'backupStatus')['phase'],'backup')
+        (root/'continue').touch()
+        result=idle(info)
+        self.assertEqual(result['last']['id'],'2'*64)
+        self.assertFalse(result['dirty'])
+        self.assertEqual(self.request(info,'library')['rev'],1)
+        self.request(info,'quit',{})
+        self.assertEqual(proc.wait(timeout=5),0)
+
     def test_key_socket(self):
         # This subprocess uses the production HTTP job path, but no external API.
         worker="""

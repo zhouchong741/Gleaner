@@ -9,6 +9,31 @@
 static void writeFile(NSString *base,NSString *leaf,NSString *value) {
     assert([value writeToFile:[base stringByAppendingPathComponent:leaf] atomically:YES encoding:NSUTF8StringEncoding error:nil]);
 }
+
+static void testRestore(NSString *root,NSString *valid) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSString *key=@"a0123456789abcdef0123456789abcde";
+    NSString *folder=[root stringByAppendingPathComponent:@"Library/Application Support/拾题备份/恢复"];
+    NSString *target=[folder stringByAppendingPathComponent:key];
+    assert([fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil]);
+    assert(!ShitiRestoredPath(root,key));
+    assert([fm copyItemAtPath:valid toPath:target error:nil]);
+    assert([ShitiRestoredPath(root,key) isEqual:target] && !ShitiCheckLibrary(target));
+    NSArray *bad=@[NSNull.null,@42,@[],@{},@"",key.uppercaseString,[key substringFromIndex:1],
+                   [key stringByAppendingString:@"0"],[key stringByAppendingString:@"\n"],
+                   [@"../" stringByAppendingString:[key substringFromIndex:3]],target];
+    for(id item in bad)assert(!ShitiRestoredPath(root,item));
+    // Even the same directory behind a symlink must be rejected.
+    for(NSString *path in @[target,folder,folder.stringByDeletingLastPathComponent]){
+        NSString *alternate=[path stringByAppendingString:@"-moved"];
+        assert([fm moveItemAtPath:path toPath:alternate error:nil]);
+        assert([fm createSymbolicLinkAtPath:path withDestinationPath:alternate error:nil]);
+        assert(!ShitiRestoredPath(root,key));
+        assert([fm removeItemAtPath:path error:nil]);
+        assert([fm moveItemAtPath:alternate toPath:path error:nil]);
+        assert([ShitiRestoredPath(root,key) isEqual:target]);
+    }
+}
 int main(void){@autoreleasepool{
     NSFileManager *fm=NSFileManager.defaultManager;
     NSString *root=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -40,6 +65,7 @@ int main(void){@autoreleasepool{
                               attributes:nil error:nil]);
         writeFile(empty,@"archive.json",@"{\"rev\":0,\"data\":{}}");
         assert(!ShitiCheckLibrary(empty));
+        testRestore(root,empty);
         for(NSString *name in @[@"papers/page",@"tools",@"废纸篓"]){
             NSString *inner=[[source stringByAppendingPathComponent:name] stringByAppendingPathComponent:@".hidden"];
             assert([fm createDirectoryAtPath:inner withIntermediateDirectories:NO attributes:nil error:nil]);

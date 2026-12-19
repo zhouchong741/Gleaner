@@ -1,0 +1,381 @@
+"""Desktop-only snapshot scheduling. No session tokens, keys or tools enter a backup."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from backup_repo import Repository
+
+DELAY = 300
+RESTORE_ROOT = Path.home()/'Library/Application Support/拾题备份/恢复'
+STATE_ROOT = Path.home()/'.local/share/gleaner/libraries'
+PRIMARY = Path.home()/'.config/gleaner/primary-library'
+PREFIX = 'gleaner-snapshot-'
+INVALID = '资料库不完整或含链接，请检查资料后重试。'
+
+
+def _read(file):
+    try:
+        value = json.loads(file.read_bytes())
+        if isinstance(value, dict):
+            return value
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _write(file, value):
+    with tempfile.NamedTemporaryFile(dir=file.parent, delete=False) as tmp:
+        tmp.write(json.dumps(value, ensure_ascii=False).encode())
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, file)
+
+
+def _safe_dir(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.resolve() != path or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
+        raise RuntimeError('请检查本机备份目录权限。')
+
+
+def _entries(folder):
+    for item in sorted(folder.iterdir()):
+        info = item.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            yield from _entries(item)
+        elif not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(INVALID)
+        yield item, info
+
+
+def fingerprint(folder, *, allow_new=False):
+    """Identify on-disk changes, including those left after an interrupted process."""
+    if (folder.is_symlink() or not folder.is_dir() or os.path.lexists(folder/'.pending-delete.json')
+            or not (folder/'papers').is_dir()):
+        raise RuntimeError(INVALID)
+    digest = hashlib.sha256()
+    archive = folder/'archive.json'
+    for name in ('archive.json', 'papers', '废纸篓'):
+        item = folder/name
+        if not os.path.lexists(item):
+            if name == '废纸篓' or (allow_new and item == archive):
+                continue
+            raise RuntimeError(INVALID)
+        info = item.lstat()
+        if item == archive:
+            if not stat.S_ISREG(info.st_mode):
+                raise RuntimeError(INVALID)
+        elif not stat.S_ISDIR(info.st_mode):
+            raise RuntimeError(INVALID)
+        digest.update(repr((name, info.st_size, info.st_mtime_ns, info.st_ctime_ns)).encode())
+        if item != archive:
+            for child, meta in _entries(item):
+                digest.update(repr((str(child.relative_to(folder)), meta.st_size,
+                                    meta.st_mtime_ns, meta.st_ctime_ns)).encode())
+    if archive.exists():
+        state = _read(archive)
+        data = state.get('data')
+        if type(state.get('rev')) is not int or not isinstance(data, dict) or not isinstance(data.get('pages', {}), dict):
+            raise RuntimeError(INVALID)
+        for key in data.get('pages', {}):
+            if not re.fullmatch('[0-9a-f]{20}', key) or not (folder/'papers'/key/'page.json').is_file():
+                raise RuntimeError(INVALID)
+    for page in (folder/'papers').glob('*/page.json'):
+        meta = _read(page)
+        if not re.fullmatch('[0-9a-f]{20}', page.parent.name) or meta.get('id') != page.parent.name:
+            raise RuntimeError(INVALID)
+        if meta.get('stage') == 'ready':
+            for leaf in ('body.png', 'preview.jpg', 'deepseek/AI实卷校对.html', 'deepseek/review.json'):
+                if not (page.parent/leaf).is_file():
+                    raise RuntimeError(INVALID)
+    return digest.hexdigest()
+
+
+def prepare(folder, stage, original):
+    """Called with the application mutex held and no scanner or AI job in flight."""
+    if (folder/'archive.json').is_file():
+        shutil.copy2(folder/'archive.json', stage/'archive.json', follow_symlinks=False)
+    else:
+        _write(stage/'archive.json', dict(rev=0, data={}))
+    for name in ('papers', '废纸篓'):
+        if (folder/name).is_dir():
+            shutil.copytree(folder/name, stage/name, symlinks=True)
+    fingerprint(stage)
+    if fingerprint(folder, allow_new=True) != original:
+        raise RuntimeError('复制期间资料发生变化，请重新备份。')
+
+
+def transfer(state, ticket, repo):
+    """A child owns only its private copy. Serialize even across quit / relaunch."""
+    stage = state/(PREFIX+ticket)
+    try:
+        with (state/'transfer.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            task = _read(state/'pending.json')
+            if task.get('ticket') != ticket:  # superseded by a newer complete local copy
+                return
+            result = _read(state/'result.json')
+            result.update(ticket=ticket, error='', warning='')
+            try:
+                fingerprint(stage)
+                snapshot = repo.backup(stage)
+                result.update(signature=task['signature'], last=snapshot)
+                try:
+                    repo.retain()
+                except Exception:
+                    result['warning'] = '备份已完成，历史版本整理未完成。'
+            except Exception:
+                result['error'] = '备份未完成，请检查网络、远端空间和本机备份配置。'
+            result['finished'] = time.time()
+            _write(state/'result.json', result)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _launch(state, ticket, library):
+    # Do not inherit the key socket, current library lock, or the app's stdin/out.
+    env = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', HOME=str(Path.home()), LANG='en_US.UTF-8')
+    return subprocess.Popen([sys.executable, '-s', '-E', '-B', str(Path(__file__).resolve()),
+                             state.name, ticket, library], cwd=state, env=env, start_new_session=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def restore_copy(repo, snapshot_id, root):
+    _safe_dir(root.parent)
+    _safe_dir(root)
+    key = secrets.token_hex(16)
+    target = root/key
+    with tempfile.TemporaryDirectory(dir=root, prefix='.restoring-') as work:
+        stage = Path(work)/'data'
+        stage.mkdir(mode=0o700)
+        repo.restore(snapshot_id, stage)
+        if set(p.name for p in stage.iterdir()) - {'papers', 'archive.json', '废纸篓'}:
+            raise RuntimeError(INVALID)
+        fingerprint(stage)
+        if os.path.lexists(target):
+            raise RuntimeError('恢复目录已存在，已停止本次恢复。')
+        stage.rename(target)
+    return dict(key=key, path=str(target), id=snapshot_id)
+
+
+def unavailable():
+    return dict(configured=False, enabled=False, dirty=False, phase='idle', message='',
+                error='', nextAt=0, last=None, snapshots=None, restored=None)
+
+
+class Backups:
+    """All state transitions run under the service mutex. Network calls never do."""
+    def __init__(self, folder, mutex, *, strict=True, root=STATE_ROOT, primary=PRIMARY,
+                 restore_root=RESTORE_ROOT, factory=Repository, launch=_launch, clock=time.time):
+        self.folder, self.mutex, self.strict = folder, mutex, strict
+        self.restore_root, self.launch, self.clock = restore_root, launch, clock
+        identity = hashlib.sha256(os.fsencode(folder)).hexdigest()[:32]
+        self.state = root/identity
+        self.library = '' if primary.is_file() and primary.read_text().strip() == str(folder) else identity
+        self.repo = factory(self.library)
+        self.phase, self.error, self.message = 'idle', '', ''
+        self.snapshots = self.restored = self.last = None
+        self.processes = []
+        self.ticket, self.next_at, self.dirty = None, 0, False
+        self.enabled = False
+        self.ready = self.repo.configured()
+        if not self.ready:
+            return
+        _safe_dir(self.state)
+        pref = self.state/'settings.json'
+        self.enabled = (_read(pref).get('enabled') is True) if pref.exists() else not self.library
+        result = _read(self.state/'result.json')
+        self.last = result.get('last')
+        self.error = result.get('error', '')
+        self.message = result.get('warning', '')
+        self.ticket = result.get('ticket')
+        try:
+            self.signature = fingerprint(folder, allow_new=not strict)
+        except (OSError, RuntimeError):
+            self.signature = None
+            self.error = INVALID
+        if self.error or self.signature != result.get('signature') or not self.signature:
+            if (folder/'archive.json').exists() or any((folder/'papers').iterdir()):
+                self.dirty = True
+                self.next_at = self.clock()+DELAY
+        # Reopening a window should not lose the location of a verified restore.
+        restored = _read(self.state/'restore.json')
+        key = restored.get('key')
+        if isinstance(key, str) and re.fullmatch('[a-f0-9]{32}', key):
+            target = self.restore_root/key
+            if (target/'archive.json').is_file() and not target.is_symlink():
+                self.restored = dict(key=key, path=str(target), id=restored.get('id'))
+        self.refresh()
+
+    def changed(self):
+        if not self.ready:
+            return
+        self.signature = None
+        self.dirty = True
+        self.next_at = self.clock()+DELAY
+
+    def refresh(self):
+        if not self.ready:
+            return
+        self.processes = [p for p in self.processes if p.poll() is None]
+        pending = _read(self.state/'pending.json')
+        result = _read(self.state/'result.json')
+        ticket = pending.get('ticket')
+        if not ticket or self.ticket == ticket:
+            return
+        if ticket != result.get('ticket'):
+            try:
+                pid = pending.get('pid')
+                if type(pid) is int and pid > 1 and self.clock()-pending['started'] < 4200:
+                    os.kill(pid, 0)
+                    self.phase = 'backup'
+                    self.message = '正在加密备份…'
+                    return
+            except ProcessLookupError:
+                # A killed uploader cannot run its finally block. Never remove
+                # a directory named by an unchecked field or a live worker.
+                if isinstance(ticket, str) and re.fullmatch('[0-9a-f]{32}', ticket):
+                    stage = self.state/(PREFIX+ticket)
+                    if not stage.is_symlink():
+                        shutil.rmtree(stage, ignore_errors=True)
+            except (OSError, KeyError, TypeError):
+                pass
+            self.error = '上次上传中断，资料仍在本机。'
+        else:
+            self.last = result.get('last')
+            self.error = result.get('error', '')
+            self.message = result.get('warning') or ('' if self.error else '备份已完成')
+            if result.get('signature') == self.signature and self.signature:
+                self.dirty = False
+            self.snapshots = None
+        self.ticket, self.phase = ticket, 'idle'
+        if self.error:
+            self.message = ''
+            self.dirty = True
+            self.next_at = self.clock()+DELAY
+
+    def status(self):
+        self.refresh()
+        return dict(configured=self.ready, enabled=self.enabled, phase=self.phase, message=self.message,
+                    dirty=self.dirty, error=self.error, last=self.last, snapshots=self.snapshots,
+                    nextAt=int(self.next_at*1000) if self.dirty and self.enabled else 0,
+                    restored=self.restored)
+
+    def upload(self, manual=False):
+        signature = fingerprint(self.folder, allow_new=not self.strict)
+        self.signature = signature
+        if not manual:
+            if self.phase == 'backup' and _read(self.state/'pending.json').get('signature') == signature:
+                return
+            prior = _read(self.state/'result.json')
+            if (self.phase != 'backup' and not prior.get('error')
+                    and prior.get('signature') == signature):
+                self.dirty = False
+                return
+        ticket = secrets.token_hex(16)
+        stage = self.state/(PREFIX+ticket)
+        stage.mkdir(mode=0o700)
+        try:
+            prepare(self.folder, stage, signature)
+            task = dict(ticket=ticket, signature=signature, started=self.clock())
+            pending = self.state/'pending.json'
+            _write(pending, task)
+            proc = self.launch(self.state, ticket, self.library)
+        except Exception:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+        self.processes.append(proc)
+        self.phase, self.error, self.message = 'backup', '', '正在加密备份…'
+        _write(pending, dict(**task, pid=proc.pid))
+
+    def tick(self, *, exiting=False):
+        self.refresh()
+        if not self.enabled or not self.dirty:
+            return
+        if not exiting and (self.phase != 'idle' or self.clock() < self.next_at):
+            return
+        try:
+            self.upload()
+        except Exception:
+            self.error = '未能创建本机快照，请检查资料完整性、磁盘空间与权限。'
+            self.next_at = self.clock()+DELAY
+
+    def action(self, op, params):
+        self.refresh()
+        if not self.ready:
+            raise RuntimeError('这台 Mac 尚未配置备份。')
+        if not isinstance(params, dict):
+            raise ValueError('备份参数无效。')
+        if op == 'backupToggle' and type(params.get('enabled')) is bool:
+            value = params['enabled']
+            _write(self.state/'settings.json', dict(enabled=value))
+            self.enabled = value
+            if self.dirty and value:
+                self.next_at = self.clock()+DELAY
+        elif self.phase != 'idle':
+            raise RuntimeError('备份任务正在进行，请稍候。')
+        elif op == 'backupNow':
+            try:
+                self.upload(manual=True)
+            except Exception:
+                self.changed()
+                raise
+        elif op in ('backupHistory', 'backupRestore'):
+            ident = params.get('id')
+            restoring = op == 'backupRestore'
+            if restoring and (not isinstance(ident, str) or not re.fullmatch('[a-f0-9]{64}', ident)
+                              or not any(row['id'] == ident for row in self.snapshots or [])):
+                raise ValueError('请刷新备份历史后重新选择。')
+            self.phase = 'restore' if restoring else 'history'
+            self.message = '正在恢复并校验…' if restoring else '正在读取历史版本…'
+            self.error = ''
+            if restoring:
+                self.restored = None
+            else:
+                self.snapshots = None
+            threading.Thread(target=self._remote, args=(ident if restoring else None,),
+                             daemon=not restoring).start()
+        else:
+            raise ValueError('备份参数无效。')
+        return self.status()
+
+    def _remote(self, ident):
+        try:
+            if ident:
+                restored = restore_copy(self.repo, ident, self.restore_root)
+                with self.mutex:
+                    self.restored = restored
+                    _write(self.state/'restore.json', dict(id=ident, key=restored['key']))
+                    self.message = '已校验恢复副本，原资料库已保留。'
+            else:
+                rows = self.repo.snapshots()
+                with self.mutex:
+                    self.snapshots = [dict(row, source='当前资料库' if row['library'] == self.library
+                                           else '其他资料库') for row in rows]
+                    self.last = next((row for row in rows if row['library'] == self.library), None)
+                    self.message = '' if rows else '还没有云端快照。'
+        except Exception as exc:
+            with self.mutex:
+                self.error = str(exc) if isinstance(exc, RuntimeError) else '备份操作失败，请检查网络或磁盘空间。'
+                self.message = ''
+        finally:
+            with self.mutex:
+                self.phase = 'idle'
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    _, identity, token, library = sys.argv
+    if (re.fullmatch('[0-9a-f]{32}', identity) and re.fullmatch('[0-9a-f]{32}', token)
+            and library in ('', identity)):
+        transfer(STATE_ROOT/identity, token, Repository(library))
