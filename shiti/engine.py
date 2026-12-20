@@ -154,7 +154,8 @@ def native(name):
     src,label=components[name]
     if not src.is_file():
         raise RuntimeError(f'应用中缺少{label}组件，请重新安装拾题。')
-    if not target.is_file() or target.stat().st_mtime_ns<src.stat().st_mtime_ns:
+    inputs=[src,HERE/'ScannerDescriptor.h'] if name=='capture' else [src]
+    if not target.is_file() or any(target.stat().st_mtime_ns<f.stat().st_mtime_ns for f in inputs):
         compiler=(['/usr/bin/clang','-fobjc-arc','-framework','Foundation','-framework','ImageCaptureCore']
                   if name=='capture' else ['/usr/bin/swiftc'])
         tmp=target.with_suffix('.'+secrets.token_hex(5))
@@ -201,10 +202,11 @@ def _scanner_info(item,target=None):
         result.update(dpi=dpi,depth=depth)
     return result
 
-def scanner_query(target=None):
+def scanner_query(target=None,*,preferred=None):
     # Enumeration never opens sessions. The optional check configures only the
     # selected flatbed, without requesting a scan or allocating a page.
     args=['--list'] if target is None else ['--check',_scanner_id(target)]
+    if target is None and preferred is not None:args.append(_scanner_id(preferred))
     result=subprocess.run([str(native('capture')),*args],stdin=subprocess.DEVNULL,
                           capture_output=True,timeout=10 if target is None else 26)
     if result.returncode:

@@ -7,14 +7,16 @@
 #import "Keys.h"
 #import "PaperPDF.h"
 #import "Storage.h"
+#import "../ScannerDescriptor.h"
 
 #ifndef SHITI_QA
 static NSString *const DataDirectoryKey=@"ShitiDataDirectory";
 #endif
 
-@interface ShitiDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler>
+@interface ShitiDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, ICDeviceBrowserDelegate>
 @property(nonatomic,strong) NSWindow *window;
 @property(nonatomic,strong) WKWebView *web;
+@property(nonatomic,strong) ICDeviceBrowser *scannerBrowser;
 @property(nonatomic,strong) NSTask *backend;
 @property(nonatomic,strong) ShitiKeys *keys;
 @property(nonatomic,strong) NSURL *entry;
@@ -23,6 +25,9 @@ static NSString *const DataDirectoryKey=@"ShitiDataDirectory";
 @property(nonatomic) BOOL closing, owned, ready, failure, appExit, switching;
 @property(nonatomic,copy) NSString *dataHome;
 @property(nonatomic) BOOL customHome, pendingHome;
+#ifdef SHITI_QA
+@property(nonatomic) NSInteger testCloseButton;
+#endif
 @end
 
 static NSMenu *submenu(NSMenu *bar, NSString *name) {
@@ -167,7 +172,39 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
     [self.spinner startAnimation:nil];
     [self show:nil];
 }
+// Keep the device list current after the first explicit search. This browser
+// only observes arrivals and departures. The capture worker owns all sessions.
+- (void)watchScanners {
+#ifdef SHITI_QA
+    if(!NSProcessInfo.processInfo.environment[@"SHITI_QA_WATCH_SCANNERS"])return;
+#endif
+    if(self.scannerBrowser)return;
+    self.scannerBrowser=[ICDeviceBrowser new];
+    self.scannerBrowser.delegate=self;
+    self.scannerBrowser.browsedDeviceTypeMask=(ICDeviceTypeMask)(ICDeviceTypeMaskScanner |
+        (NSUInteger)ICDeviceLocationTypeMaskLocal | (NSUInteger)ICDeviceLocationTypeMaskBonjour);
+    [self.scannerBrowser start];
+}
+- (void)stopWatchingScanners {
+    self.scannerBrowser.delegate=nil;
+    [self.scannerBrowser stop];
+    self.scannerBrowser=nil;
+}
+- (void)scannerChanged:(ICDevice *)device present:(BOOL)present {
+    if(!self.ready||self.appExit||![device isKindOfClass:ICScannerDevice.class])return;
+    NSDictionary *item=ShitiScannerDescriptor(device);
+    if(!item)return;
+    [self.web callAsyncJavaScript:@"shitiScannerChanged(item,present)" arguments:@{@"item":item,@"present":@(present)}
+        inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+}
+- (void)deviceBrowser:(ICDeviceBrowser *)browser didAddDevice:(ICDevice *)device moreComing:(BOOL)more {
+    [self scannerChanged:device present:YES];
+}
+- (void)deviceBrowser:(ICDeviceBrowser *)browser didRemoveDevice:(ICDevice *)device moreGoing:(BOOL)more {
+    [self scannerChanged:device present:NO];
+}
 - (void)startService {
+    [self stopWatchingScanners];
     NSBundle *bundle=NSBundle.mainBundle;
     NSString *resource=bundle.resourcePath;
     NSString *folder=[resource stringByAppendingPathComponent:@"Paper"];
@@ -372,8 +409,27 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
     [self show:nil];return YES;
 }
+- (BOOL)confirmCloseQuitting:(BOOL)quit {
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=quit?@"确定要退出拾题吗？":@"确定要关闭窗口吗？";
+    alert.informativeText=quit?@"退出前会保存当前更改。":@"拾题会继续运行。点击程序坞中的「拾题」即可重新打开窗口。";
+    [alert addButtonWithTitle:@"取消"].keyEquivalent=@"\e";
+    [alert addButtonWithTitle:quit?@"退出拾题":@"关闭窗口"];
+#ifdef SHITI_QA
+    if(self.testCloseButton){
+        NSButton *button=alert.buttons[self.testCloseButton-1];
+        self.testCloseButton=0;
+        NSTimer *timer=[NSTimer timerWithTimeInterval:0.15 repeats:NO block:^(NSTimer *timer){
+            [button performClick:nil];
+        }];
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSModalPanelRunLoopMode];
+    }
+#endif
+    return [alert runModal]==NSAlertSecondButtonReturn;
+}
 - (BOOL)windowShouldClose:(NSWindow *)window {
-    if(window.attachedSheet)return NO;
+    if(window.attachedSheet||self.closing||self.switching||NSApp.modalWindow)return NO;
+    if(![self confirmCloseQuitting:NO])return NO;
     [window orderOut:nil];
     if(self.ready)[self.web evaluateJavaScript:@"flush().catch(showError);void 0" completionHandler:nil];
     return NO;
@@ -386,7 +442,8 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     if(self.switching)return NSTerminateCancel;
     if(self.appExit||self.failure||!self.ready)return NSTerminateNow;
-    if(self.closing||self.window.attachedSheet)return NSTerminateCancel;
+    if(self.closing||self.window.attachedSheet||NSApp.modalWindow)return NSTerminateCancel;
+    if(![self confirmCloseQuitting:YES])return NSTerminateCancel;
     self.closing=YES;
     [self.web callAsyncJavaScript:@"return await desktopClose(owned)" arguments:@{@"owned":@(self.owned)}
         inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error){
@@ -407,6 +464,7 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
 }
 - (void)applicationWillTerminate:(NSNotification *)notification {
     self.appExit=YES;
+    [self stopWatchingScanners];
     [self.keys close];
     [self.web.configuration.userContentController removeScriptMessageHandlerForName:@"shiti"];
 }
@@ -469,6 +527,8 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
 #endif
         [self.web callAsyncJavaScript:@"shitiStorageReady(path);return true" arguments:@{@"path":self.dataHome}
             inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+    }else if([name isEqual:@"watchScanners"] && self.ready && !self.closing){
+        [self watchScanners];
     }else if([name isEqual:@"storageReveal"] && self.ready && !self.closing){
         [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:self.dataHome isDirectory:YES]];
 #ifndef SHITI_QA

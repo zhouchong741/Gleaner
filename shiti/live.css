@@ -7,6 +7,12 @@
 #rail nav{min-height:0;overflow-y:auto}
 .rail-end{flex:none;container-type:inline-size}
 .rail-end .device{margin-bottom:10px}
+.rail-end .device i{flex:none;background:#a7adbd}
+.rail-end .device i[data-state=available]{background:#8572ed}
+.rail-end .device i[data-state=pending]{background:#e48a1b}
+.rail-end .device i[data-state=connected]{background:#18a573}
+.rail-end .device i[data-state=error]{background:#df4857}
+#app #rail .rail-end .device .scanner-caption small{display:flex;white-space:nowrap}
 #rail .profile-settings.navbtn{justify-content:center;padding:0 11px;gap:10px;height:56px;margin:0;border-radius:12px}
 .profile-settings .avatar,.profile-settings .avatar svg{width:32px;height:32px;flex:none}
 .profile-settings .profile-copy{flex:1;min-width:0;text-align:left}
@@ -14,8 +20,17 @@
 .profile-settings small{display:block;font-size:12px;line-height:17px;color:var(--quiet);font-weight:500}
 .profile-settings>.icon{color:var(--quiet)}
 .profile-settings:is(.active,:hover) :is(.icon,small){color:var(--violet)}
+@container (81px <= width <= 170px){
+ #app #rail .rail-end .device{padding-inline:6px;gap:5px}
+ #rail .device small{gap:4px}
+}
 @container (max-width:80px){
  #rail .profile-settings.navbtn{height:44px;padding:0}
+ #rail .device{position:relative}
+ #app #rail .rail-end .device>span.scanner-caption{display:contents}
+ #app #rail .device b,#app #rail .device small span{display:none}
+ #app #rail .device small{position:absolute;top:calc(50% - 14px);left:calc(50% + 7px);margin:0}
+ #rail .device i{box-shadow:0 0 0 2px #f8f9fc}
 }
 @media(max-height:710px){
  #rail .brand{height:58px}

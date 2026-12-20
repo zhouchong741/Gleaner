@@ -399,7 +399,8 @@ function about(){
 // Discovery is independent of paper edits. Never switch away from a saved
 // endpoint just because the same model appeared on a different transport.
 let scannerList=null,scannerSearch=null,scannerError='',scannerLastSearch=0
-let scannerTest=null,scannerResult=null
+const scannerSearchCacheMs=30000
+let scannerTest=null,scannerResult=null,scannerFailureTimer=null
 const connectionName=d=>({usb:'USB',network:'局域网',local:'本机'})[d.transport]
 function selectedScanner(){
  if(!scannerList)return null
@@ -408,16 +409,46 @@ function selectedScanner(){
  const legacy=scannerList.filter(d=>d.transport==='usb'&&/epson.*L426/i.test(d.name))
  return legacy.length===1?legacy[0]:null
 }
+function currentScannerResult(selected){
+ return selected && scannerResult?.id===selected.id ? scannerResult:null
+}
+function recordScannerResult(d,ok,message){
+ // Ignore a late reply for a removed endpoint, even if it has since reappeared.
+ if(selectedScanner()!==d)return
+ clearTimeout(scannerFailureTimer)
+ scannerResult={id:d.id,ok,message}
+ // Only transient errors time out. Discovery has its own cache lifetime.
+ if(!ok)scannerFailureTimer=setTimeout(()=>{
+  scannerResult=null
+  updateScanners()
+ },30000)
+}
 function scannerLabel(){
  const selected=selectedScanner(),d=selected||data.scanner
- if(scannerSearch)return {name:d?.name||'扫描设备',note:'正在搜索…'}
- if(scannerError)return {name:d?.name||'扫描设备',note:'搜索失败 · 重试'}
+ const name=d?.name||'扫描设备'
+ if(scannerSearch)return {name,note:'正在搜索…',state:'pending'}
+ if(scannerError)return {name,note:'搜索失败 · 重试',state:'error'}
  if(d){
-  const offline=scannerList&&!selected
-  return {name:d.name,note:connectionName(d)+' · '+(offline?'未找到':'平板扫描')}
+  const label=(note,state)=>({name,note:connectionName(d)+' · '+note,state})
+  if(!selected)return label(scannerList?'未找到':'未搜索','idle')
+  if(scannerTest)return label('检测中…','pending')
+  const result=currentScannerResult(selected)
+  if(result)return result.ok?label('连接成功','connected'):label('连接失败','error')
+  return label('未检测','available')
  }
- if(!scannerList)return {name:'扫描设备',note:'USB / 局域网'}
- return scannerList.length?{name:'选择扫描仪',note:'发现 '+scannerList.length+' 台'}:{name:'未找到扫描仪',note:'点击重新搜索'}
+ if(!scannerList)return {name,note:'USB / 局域网',state:'idle'}
+ return scannerList.length?{name:'选择扫描仪',note:'发现 '+scannerList.length+' 台',state:'available'}:
+  {name:'未找到扫描仪',note:'点击重新搜索',state:'idle'}
+}
+function syncScannerBadge(){
+ const button=$('#rail .device')
+ if(!button)return
+ const {name,note,state}=scannerLabel()
+ button.querySelector('[data-scanner-name]').textContent=name
+ button.querySelector('[data-scanner-status]').textContent=note
+ button.querySelector('i').dataset.state=state
+ button.title='扫描设备 · '+name+' · '+note
+ button.setAttribute('aria-label',button.title)
 }
 function scannerCard(page){
  const {name,note}=scannerLabel()
@@ -425,10 +456,9 @@ function scannerCard(page){
  return icon('printer',23)+'<div><h4>'+esc(page?.source||name)+'</h4><small>'+esc(detail)+'</small></div>'+icon('next',17)
 }
 function updateScanners(){
- const {name,note}=scannerLabel()
- for(const label of $$('[data-scanner-name]'))label.textContent=name
- const status=$('[data-scanner-status]')
- if(status)status.textContent=note
+ syncScannerBadge()
+ const settings=$('.settings-row [data-scanner-name]')
+ if(settings)settings.textContent=scannerLabel().name
  const card=$('#scanDevice')
  if(card&&!scanPage)card.innerHTML=scannerCard()
  const list=$('#scannerList')
@@ -436,7 +466,8 @@ function updateScanners(){
  const selected=selectedScanner()
  const waiting=!!(scannerSearch||scannerTest)
  const missing=data.scanner&&!selected
- const result=scannerResult?.id===selected?.id?scannerResult:null
+ const result=currentScannerResult(selected)
+ const focused=list.contains(document.activeElement)?document.activeElement.dataset.do:null
  list.innerHTML=scannerSearch?'<p>正在搜索 USB 和局域网扫描仪…</p>':
   scannerError?'<p>'+esc(scannerError)+'</p>':
   (missing?'<p class="missing">未找到上次选择的 '+esc(data.scanner.name)+'（'+connectionName(data.scanner)+'）。请检查连接或选择其他设备。</p>':'')+
@@ -453,16 +484,20 @@ function updateScanners(){
     scannerList?.length?'<p>请选择要使用的扫描仪。</p>':'')
  $('#refreshScanners').disabled=waiting
  $('#testScanner').disabled=waiting||!selected
+ if(focused)Array.from(list.querySelectorAll('button')).find(n=>n.dataset.do===focused)?.focus({preventScroll:true})
 }
 function refreshScanners(force=false){
  if(scannerSearch)return scannerSearch
  if(scannerTest)return scannerTest
- if(!force&&scannerList?.length&&Date.now()-scannerLastSearch<30000)return
+ if(!force&&scannerList?.length&&Date.now()-scannerLastSearch<scannerSearchCacheMs)return
  scannerError=''
- scannerResult=null
- scannerSearch=request('scanners',{}).then(items=>{
+ clearTimeout(scannerFailureTimer)
+ if(!scannerResult?.ok)scannerResult=null
+ scannerSearch=request('scanners',{preferred:data.scanner?.id}).then(items=>{
   scannerList=items
+  if(scannerResult?.id!==selectedScanner()?.id)scannerResult=null
   scannerLastSearch=Date.now()
+  desktopSend('watchScanners')
  }).catch(error=>{
   scannerList=null
   scannerError=error.message
@@ -472,6 +507,23 @@ function refreshScanners(force=false){
  })
  updateScanners()
  return scannerSearch
+}
+// macOS reports changes without opening a scan session. A reconnection is
+// a new discovery, never evidence that a previous check still applies.
+window.shitiScannerChanged=(item,present)=>{
+ // A removal invalidates the check even during a refresh that finds the same ID again.
+ if(!present && scannerResult?.id===item.id)scannerResult=null
+ if(!scannerList||scannerSearch)return
+ const known=scannerList.some(d=>d.id===item.id)
+ if(known===present)return
+ if(present){
+  const name=item.name.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ').trim()
+  scannerList.push({...item,name:name||'扫描仪'})
+ }else{
+  scannerList=scannerList.filter(d=>d.id!==item.id)
+ }
+ if(scannerResult?.id!==selectedScanner()?.id)scannerResult=null
+ updateScanners()
 }
 function device(refresh=true){
  const onForm=route==='scan'&&!scanPage
@@ -486,8 +538,8 @@ function device(refresh=true){
 function chooseScanner(id){
  const d=scannerList?.find(d=>d.id===id)
  if(!d||scannerTest||scannerSearch)return
+ if(scannerResult?.id!==id)scannerResult=null
  data.scanner=d
- scannerResult=null
  save()
  updateScanners()
  $('#scannerList [aria-pressed="true"]')?.focus({preventScroll:true})
@@ -496,9 +548,9 @@ function testScanner(){
  const d=selectedScanner()
  if(!d||scannerSearch||scannerTest)return
  scannerTest=request('checkScanner',{scanner:d.id}).then(info=>{
-  scannerResult={id:d.id,message:'连接成功 · '+connectionName(info)+' · 平板彩色 '+info.dpi+' dpi · '+info.depth+' 位 / 通道'}
+  recordScannerResult(d,true,'连接成功 · '+connectionName(info)+' · 平板彩色 '+info.dpi+' dpi · '+info.depth+' 位 / 通道')
  }).catch(error=>{
-  scannerResult={id:d.id,message:error.message}
+  recordScannerResult(d,false,error.message)
  }).finally(()=>{
   scannerTest=null
   updateScanners()
@@ -668,7 +720,7 @@ async function watchJob(kind,job,group){
   last=info
   if(info.status==='done'||info.status==='error'){
    if(ai)sessionStorage.removeItem('activeTask')
-   if(info.status==='error')throw Error(info.message)
+   if(info.status==='error')throw Object.assign(Error(info.message),{stage:info.stage})
    if(['scan','import','recognizeGroup'].includes(kind))progress(info.message,info)
    return info.result
   }
@@ -678,6 +730,7 @@ async function watchJob(kind,job,group){
 }
 async function perform(kind,params={},file=null,resume=null){
  if(busy)return
+ let scanning=null
  busy=true
  try{
   await flush()
@@ -690,11 +743,13 @@ async function perform(kind,params={},file=null,resume=null){
    if(scannerSearch||!scannerList?.length)await refreshScanners()
    const d=selectedScanner()
    if(!d){device(false);return}
+   scanning=d
    params={...params,scanner:d.id}
    if(!data.scanner){data.scanner=d;save();await flush()}
   }
   const {job}=resume||await request(kind,params,file)
   const result=await watchJob(kind,job,params.group||resume?.group)
+  if(scanning)recordScannerResult(scanning,true,'已通过 '+connectionName(scanning)+' 完成扫描')
   loadLibrary(await request('library'))
   current=findPage(result.id)
   if(!current)throw Error('试卷尚未保存，请检查磁盘。')
@@ -717,7 +772,9 @@ async function perform(kind,params={},file=null,resume=null){
  }catch(error){
   if(kind==='scan'){
    scannerLastSearch=0
-   scannerResult=null
+   if(error.stage==='scan')scannerResult=null
+   if(scanning && error.stage==='connect')recordScannerResult(scanning,false,error.message)
+   updateScanners()
   }
   if(kind==='recognizeGroup'&&!error.checkProgress){
    loadLibrary(await request('library'))

@@ -79,11 +79,12 @@ function nav(){
  $('#rail').innerHTML=`<button class="brand" data-do="go:home">${logo}<b>拾题</b></button>
  <nav><small>工作台</small>${['home','scan','spark','papers'].map(item).join('')}
  <small>学习与复习</small>${['book','quiz','date','chart'].map(item).join('')}</nav>
- <div class="rail-end"><button data-do="device" class="device" title="扫描设备">${icon('printer',24)}<span><b data-scanner-name>${esc(scannerLabel().name)}</b><small><i></i><span data-scanner-status>${scannerLabel().note}</span></small></span>${icon('next',14)}</button>
+ <div class="rail-end"><button data-do="device" class="device" title="扫描设备">${icon('printer',24)}<span class="scanner-caption"><b data-scanner-name></b><small><i aria-hidden="true"></i><span data-scanner-status></span></small></span>${icon('next',14)}</button>
  ${btn('go:settings',`<span class="avatar">${$('#avatarArt').innerHTML}</span>
  <span class="profile-copy"><strong class="profile-name"></strong><small>${titles.settings}</small></span>${icon('settings')}`,
  '','navbtn profile-settings'+(route==='settings'?' active':''),route==='settings'?'aria-current="page"':'')}</div>`
  syncProfileName()
+ syncScannerBadge()
 }
 function topbar(){
  $('#top').innerHTML=`${btn('menu','','menu','flat collapse','aria-label="切换侧栏"')}<h1>${titles[route]}</h1><div class="grow"></div>

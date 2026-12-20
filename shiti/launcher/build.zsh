@@ -46,7 +46,7 @@ swiftc -O -target "$(uname -m)-apple-macosx14.0" "$root/ai/vision.swift" -o "$pk
 swiftc -O -target "$(uname -m)-apple-macosx14.0" "$root/shiti/OriginalImages.swift" -o "$pkg/bin/original-images"
 clang -O2 -fobjc-arc -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 \
    "${extra[@]}" -framework AppKit -framework WebKit -framework UniformTypeIdentifiers -framework PDFKit \
-   -framework Security -framework CoreGraphics -framework ImageIO main.m Print.m Keys.m PaperPDF.m Storage.m -o "$contents/MacOS/Shiti"
+   -framework ImageCaptureCore -framework Security -framework CoreGraphics -framework ImageIO main.m Print.m Keys.m PaperPDF.m Storage.m -o "$contents/MacOS/Shiti"
 # These local workers never read the keychain. Keep them identical in QA and release.
 for program in capture vision original-images; do
   codesign --force --sign - --timestamp=none "$pkg/bin/$program"

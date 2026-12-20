@@ -116,7 +116,8 @@ printf 'scan:received\n'
         usb=dict(self.settings,transport='usb',id='b'*64,serialNumber='hidden')
         self.script(f"""
 case "$1" in
---list) echo '{json.dumps([self.settings,usb])}' ;;
+--list) [ "$#" = 1 ] || [ "$2" = "{usb['id']}" ] || exit 64
+  echo '{json.dumps([self.settings,usb])}' ;;
 --check) [ "$2" = "{usb['id']}" ] || exit 64
   echo '{json.dumps(usb)}' ;;
 *) exit 5 ;;
@@ -125,6 +126,9 @@ esac
         listing=engine.scanner_query()
         self.assertEqual([d['transport'] for d in listing],['usb','network'])
         self.assertEqual(set(listing[0]),{'name','id','transport'})
+        self.assertEqual(engine.scanner_query(preferred=usb['id']),listing)
+        with self.assertRaises(ValueError):
+            engine.scanner_query(preferred='--scan')
         self.assertEqual(engine.scanner_query(usb['id']),dict(listing[0],dpi=240,depth=8))
         self.assertEqual(engine.catalog(),[])
 

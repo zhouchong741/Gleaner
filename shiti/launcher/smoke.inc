@@ -24,11 +24,19 @@
             return;
         }
         fprintf(stderr,"PASS native window checks\n");
-        [self windowShouldClose:self.window];
+        self.testCloseButton=1;
+        [self.window performClose:nil];
+        if(!self.window.visible||self.testCloseButton)exit(6);
+        self.testCloseButton=2;
+        [self.window performClose:nil];
         if(self.window.visible)exit(4);
         [self applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
         if(!self.window.visible)exit(5);
         fprintf(stderr,"PASS close and Dock reopen\n");
+        self.testCloseButton=1;
+        if([self applicationShouldTerminate:NSApp]!=NSTerminateCancel||self.testCloseButton||self.closing)exit(7);
+        fprintf(stderr,"PASS cancel close and cancel quit\n");
+        self.testCloseButton=2;
         [NSApp terminate:nil];
     }];
 }

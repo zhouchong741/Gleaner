@@ -1,6 +1,5 @@
 #import <Foundation/Foundation.h>
-#import <ImageCaptureCore/ImageCaptureCore.h>
-#import <CommonCrypto/CommonDigest.h>
+#import "ScannerDescriptor.h"
 #import <math.h>
 #import <stdio.h>
 
@@ -13,24 +12,6 @@ static void sendJSON(const char *prefix,id value) {
     fwrite(json.bytes,1,json.length,stdout);
     putchar('\n');
     fflush(stdout);
-}
-
-static NSDictionary *descriptor(ICDevice *d) {
-    // The same device may be vended twice, even with the same location mask.
-    BOOL network=[d.transportType isEqual:ICTransportTypeTCPIP] || (d.type & ICDeviceLocationTypeBonjour);
-    NSString *transport=network?@"network":([d.transportType isEqual:ICTransportTypeUSB]?@"usb":@"local");
-    NSString *key=d.persistentIDString;
-    if(!key.length)key=d.UUIDString;
-    if(!key.length)key=d.serialNumberString;
-    if(!key.length)return nil; // A model name alone can't target a device in another process.
-    NSData *identity=[[NSString stringWithFormat:@"%@:%@",transport,key] dataUsingEncoding:NSUTF8StringEncoding];
-    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(identity.bytes,(CC_LONG)identity.length,bytes);
-    NSMutableString *token=[NSMutableString string];
-    for(NSUInteger i=0;i<sizeof(bytes);i++)[token appendFormat:@"%02x",bytes[i]];
-    NSString *name=d.name.length?d.name:@"扫描仪";
-    if(name.length>128)name=[name substringWithRange:[name rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,128)]];
-    return @{@"id":token,@"name":name,@"transport":transport};
 }
 
 // Match the single-image bounds checked again on import by engine.py.
@@ -67,6 +48,8 @@ static NSSize inInches(ICScannerFunctionalUnit *unit) {
 @property(strong) ICDeviceBrowser *browser;
 @property(strong) ICScannerDevice *scanner;
 @property(copy) NSString *target;
+@property(copy) NSString *preferred;
+@property(strong) NSTimer *listTimer;
 @property(copy) NSDictionary *selected;
 @property(strong) NSMutableDictionary<NSString*,NSDictionary*> *devices;
 @property BOOL checking, opened, started, saved, closing, pending, selecting;
@@ -86,29 +69,51 @@ static NSSize inInches(ICScannerFunctionalUnit *unit) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{exit(rc);});
     } else exit(rc);
 }
-- (void)start {
+- (void)finishListing {
+    if(_closing)return;
+    sendJSON("",_devices.allValues);
+    [self finish:0];
+}
+- (void)beginListing {
     _devices=[NSMutableDictionary dictionary];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        [self finishListing];
+    });
+}
+- (void)updateListTimer {
+    // Local enumeration can finish before Bonjour. Wait for the saved endpoint
+    // if present, then collect nearby arrivals without extending the deadline.
+    if(!_devices.count || (_preferred && !_devices[_preferred])){
+        [_listTimer invalidate];
+        _listTimer=nil;
+    }else if(!_listTimer){
+        _listTimer=[NSTimer scheduledTimerWithTimeInterval:0.3 repeats:NO block:^(NSTimer *timer){
+            [self finishListing];
+        }];
+    }
+}
+- (void)start {
     _browser=[ICDeviceBrowser new]; _browser.delegate=self;
     _browser.browsedDeviceTypeMask=(ICDeviceTypeMask)(ICDeviceTypeMaskScanner |
         (NSUInteger)ICDeviceLocationTypeMaskLocal | (NSUInteger)ICDeviceLocationTypeMaskBonjour);
-    [_browser start];
-    // moreComing and completion of local enumeration do not end Bonjour discovery.
     if(!_target){
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-            sendJSON("",self.devices.allValues);
-            [self finish:0];
-        });
+        [self beginListing];
     }else{
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_SEC),dispatch_get_main_queue(),^{
             if(!self.started)[self finish:self.scanner?8:1];
         });
     }
+    [_browser start];
 }
 - (void)deviceBrowser:(ICDeviceBrowser*)browser didAddDevice:(ICDevice*)d moreComing:(BOOL)more {
     if(_scanner||_closing||![d isKindOfClass:ICScannerDevice.class])return;
-    NSDictionary *item=descriptor(d);
+    NSDictionary *item=ShitiScannerDescriptor(d);
     if(!item)return;
-    if(!_target){_devices[item[@"id"]]=item;return;}
+    if(!_target){
+        _devices[item[@"id"]]=item;
+        [self updateListTimer];
+        return;
+    }
     if(![_target isEqual:item[@"id"]])return;
     _selected=item;
     [self event:"found"];
@@ -117,8 +122,11 @@ static NSSize inInches(ICScannerFunctionalUnit *unit) {
 }
 - (void)deviceBrowser:(ICDeviceBrowser*)browser didRemoveDevice:(ICDevice*)d moreGoing:(BOOL)more {
     if(d==_scanner)[self finish:1];
-    NSString *key=descriptor(d)[@"id"];
-    if(key)[_devices removeObjectForKey:key];
+    NSString *key=ShitiScannerDescriptor(d)[@"id"];
+    if(!_target && key){
+        [_devices removeObjectForKey:key];
+        [self updateListTimer];
+    }
 }
 - (void)didRemoveDevice:(ICDevice*)d {if(d==_scanner)[self finish:1];}
 - (void)device:(ICDevice*)d didCloseSessionWithError:(NSError*)err {exit(_closing?_result:1);}
@@ -130,21 +138,38 @@ static NSSize inInches(ICScannerFunctionalUnit *unit) {
         [self scan];
     });
 }
+- (void)flatbedChanged {
+    // Retain the normal retry for silent drivers and the original scan timing.
+    [self waitForFlatbed];
+    if(!_checking||!_opened||_closing||_started)return;
+    // Leave the driver callback before configuring or closing the session.
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(self.closing||self.started||!self.scanner.hasOpenSession)return;
+        ICScannerFunctionalUnit *unit=self.scanner.selectedFunctionalUnit;
+        if(!unit||unit.type!=ICScannerFunctionalUnitTypeFlatbed||
+           !(unit.state & ICScannerFunctionalUnitStateReady))return;
+        // A ready notification can precede the actual capability values.
+        NSSize size=inInches(unit);
+        if(!(size.width>0 && size.height>0) || !unit.supportedBitDepths.count ||
+           !(unit.supportedResolutions.count || unit.preferredResolutions.count))return;
+        [self scan];
+    });
+}
 - (void)device:(ICDevice*)d didOpenSessionWithError:(NSError*)err {
     if(err){NSLog(@"Open error %ld",(long)err.code);[self finish:2];return;}
     _opened=YES;
     [self event:"open"];
     // Epson reports an open session before the unit list exists. Requesting
     // a flatbed here can return ICReturnInvalidParam even on a flatbed-only device.
-    [self waitForFlatbed];
+    [self flatbedChanged];
 }
 - (void)deviceDidBecomeReady:(ICDevice*)d {
-    [self waitForFlatbed];
+    if(d==_scanner)[self flatbedChanged];
 }
 - (void)scannerDevice:(ICScannerDevice*)s didSelectFunctionalUnit:(ICScannerFunctionalUnit*)unit error:(NSError*)err {
     if(!_opened||_closing||_started)return;
-    if(err)_selecting=NO;
-    [self waitForFlatbed];
+    if(err){_selecting=NO;[self waitForFlatbed];return;}
+    [self flatbedChanged];
 }
 - (void)scannerDeviceDidBecomeAvailable:(ICScannerDevice*)s {}
 - (void)device:(ICDevice*)device didReceiveStatusInformation:(NSDictionary<ICDeviceStatus,id>*)status {
@@ -167,7 +192,11 @@ static NSSize inInches(ICScannerFunctionalUnit *unit) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self reportProgress];});
 }
 - (void)scan {
-    if(_started||_closing||!_opened||!_scanner.hasOpenSession)return;
+    if(_started||_closing||!_opened)return;
+    if(!_scanner.hasOpenSession){
+        if(_checking)[self waitForFlatbed];
+        return;
+    }
     ICScannerFunctionalUnit *f=_scanner.selectedFunctionalUnit;
     if(!f||f.type!=ICScannerFunctionalUnitTypeFlatbed){
         NSArray *units=_scanner.availableFunctionalUnitTypes;
@@ -227,6 +256,8 @@ int main(int argc,const char **argv){@autoreleasepool{
     if(argc==3 && (!strcmp(argv[1],"--check")||!strcmp(argv[1],"--scan")) && strlen(argv[2])==64){
         c.target=[NSString stringWithUTF8String:argv[2]];
         c.checking=!strcmp(argv[1],"--check");
+    }else if(argc==3 && !strcmp(argv[1],"--list") && strlen(argv[2])==64){
+        c.preferred=[NSString stringWithUTF8String:argv[2]];
     }else if(argc!=2||strcmp(argv[1],"--list"))return 64;
     [c start];
     [[NSRunLoop mainRunLoop]run];

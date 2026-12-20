@@ -306,7 +306,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise Conflict('正在扫描，请稍后再检测设备。')
                 if not SCANNER_QUERY.acquire(blocking=False):raise Conflict('正在检测扫描仪，请稍后重试。')
             try:
-                result=eng.scanner_query(target)
+                if op=='scanners':
+                    result=eng.scanner_query(preferred=params.get('preferred'))
+                else:
+                    result=eng.scanner_query(target)
             finally:
                 SCANNER_QUERY.release()
             return self.send(result)
