@@ -31,6 +31,19 @@ static NSData *ReadPageFile(int papers, NSString *page, NSString *name, off_t li
     return contents.length==(NSUInteger)st.st_size?contents:nil;
 }
 
+// The native PDF writer reads originals directly, bypassing the web catalog.
+static BOOL ActiveExam(NSString *home, NSString *group) {
+    NSString *path=[home stringByAppendingPathComponent:@"archive.json"];
+    struct stat st;
+    if(lstat(path.fileSystemRepresentation,&st))return errno==ENOENT;
+    if(!S_ISREG(st.st_mode))return NO;
+    NSData *raw=[NSData dataWithContentsOfFile:path];
+    id archive=raw?[NSJSONSerialization JSONObjectWithData:raw options:0 error:nil]:nil;
+    if(![archive isKindOfClass:NSDictionary.class])return NO;
+    id deleted=archive[@"deleted"];
+    return !deleted || ([deleted isKindOfClass:NSDictionary.class] && !deleted[group]);
+}
+
 static NSArray *PagesInOrder(NSString *home, NSArray *ids) {
     if(![ids isKindOfClass:NSArray.class] || !ids.count)return nil;
     for(id page in ids)if(!PageID(page))return nil;
@@ -63,7 +76,7 @@ static NSArray *PagesInOrder(NSString *home, NSArray *ids) {
         return [a[@"part"] compare:b[@"part"]];
     }];
     NSString *group=pages.firstObject[@"group"];
-    if(![requested containsObject:group] || [others containsObject:group])return nil;
+    if(![requested containsObject:group] || [others containsObject:group] || !ActiveExam(home,group))return nil;
     for(NSUInteger i=0;i<pages.count;i++){
         if(![pages[i][@"group"] isEqual:group] || ![pages[i][@"part"] isEqual:@(i+1)])return nil;
     }
@@ -162,6 +175,7 @@ static NSString *WritePaper(NSArray *pages,NSString *home,NSURL *url) {
         if(!doc || CGPDFDocumentGetNumberOfPages(doc)!=pages.count)error=failure;
         if(doc)CGPDFDocumentRelease(doc);
     }
+    if(!error && !ActiveExam(home,pages.firstObject[@"group"]))error=@"试卷已删除或资料已变化，未导出整卷。";
     if(!error && rename(tmp.fileSystemRepresentation,url.fileSystemRepresentation))error=failure;
     if(error)unlink(tmp.fileSystemRepresentation);
     return error;

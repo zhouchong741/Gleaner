@@ -1,6 +1,7 @@
 """Local single-user acquisition and processing. Page IDs never contain path components."""
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 import re
 from datetime import datetime
@@ -12,6 +13,7 @@ import tempfile
 import time
 import shutil
 from PIL import Image, ImageOps, UnidentifiedImageError
+import paper_history
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -51,7 +53,20 @@ def write(file, obj):
 def read(file):
     return json.loads(file.read_text())
 
-def get_root(ident):
+@lru_cache(maxsize=1)
+def _hidden_at(path, version):
+    # Retain only page IDs. Each atomic archive replacement invalidates this lookup.
+    return paper_history.hidden_ids(read(path))
+
+def hidden_pages():
+    path=LIB.parent/'archive.json'
+    try:
+        info=path.stat()
+    except FileNotFoundError:
+        return frozenset()
+    return _hidden_at(path,(info.st_dev,info.st_ino,info.st_ctime_ns,info.st_size))
+
+def _page_root(ident):
     if not isinstance(ident,str) or not re.fullmatch(r'[0-9a-f]{20}',ident):
         raise ValueError('无效的试卷编号')
     root = LIB/ident
@@ -60,6 +75,20 @@ def get_root(ident):
     if not (root/'page.json').is_file():
         raise ValueError('未找到这页试卷')
     return root
+
+def get_root(ident):
+    root=_page_root(ident)
+    if ident in hidden_pages():
+        raise ValueError('试卷已删除，请先在「历史已删除」中恢复。')
+    return root
+
+def archived_page(ident):
+    """A broken recognition result must not make the entire catalog unreadable on restore."""
+    root=_page_root(ident)
+    page=read(root/'page.json')
+    if page.get('stage')=='ready':
+        _ready_summary(page,root)
+    return page
 
 def set_meta(root,**kw):
     path = root/'page.json'
@@ -94,8 +123,10 @@ def allocate(title='',subject='数学',size='A4',part=1,group=None,**_):
 
 def catalog():
     pages=[]
+    hidden=hidden_pages()
     for file in LIB.glob('*/page.json'):
-        root=get_root(file.parent.name)
+        if file.parent.name in hidden:continue
+        root=_page_root(file.parent.name)
         page=read(root/'page.json')
         if page.get('id')!=root.name:
             raise ValueError('试卷编号与目录不一致，请检查资料库。')
@@ -515,9 +546,11 @@ def summary(meta):
         if source.is_file() and not source.is_symlink():
             return dict(meta,teacher=dict(teacher,alignedSha=analyze.digest(source)))
     if meta['stage']!='ready':return meta
+    return _ready_summary(meta,get_root(meta['id']))
+
+def _ready_summary(meta,root):
     import editor_live
     from html import unescape
-    root=get_root(meta['id'])
     doc=(root/'deepseek/AI实卷校对.html').read_text()
     drawing,h=editor_live._drawing(doc,None)
     questions=editor_live._questions(doc,h)

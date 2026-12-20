@@ -15,6 +15,7 @@ import threading
 import time
 
 from backup_repo import Repository
+import paper_history
 
 DELAY = 300
 RESTORE_ROOT = Path.home()/'Library/Application Support/拾题备份/恢复'
@@ -82,17 +83,27 @@ def fingerprint(folder, *, allow_new=False):
             for child, meta in _entries(item):
                 digest.update(repr((str(child.relative_to(folder)), meta.st_size,
                                     meta.st_mtime_ns, meta.st_ctime_ns)).encode())
+    deleted = {}
     if archive.exists():
         state = _read(archive)
         data = state.get('data')
         if type(state.get('rev')) is not int or not isinstance(data, dict) or not isinstance(data.get('pages', {}), dict):
             raise RuntimeError(INVALID)
-        for key in data.get('pages', {}):
+        try:
+            paper_history.hidden_ids(state)
+        except ValueError:
+            raise RuntimeError(INVALID) from None
+        # Unrecognized scans can have no entry in data.pages. Their original
+        # directories are still required for a recoverable deletion history.
+        deleted = {key: group for group, record in state.get('deleted', {}).items() for key in record['ids']}
+        for key in data.get('pages', {}).keys() | deleted.keys():
             if not re.fullmatch('[0-9a-f]{20}', key) or not (folder/'papers'/key/'page.json').is_file():
                 raise RuntimeError(INVALID)
     for page in (folder/'papers').glob('*/page.json'):
         meta = _read(page)
         if not re.fullmatch('[0-9a-f]{20}', page.parent.name) or meta.get('id') != page.parent.name:
+            raise RuntimeError(INVALID)
+        if meta['id'] in deleted and deleted[meta['id']] != meta.get('group'):
             raise RuntimeError(INVALID)
         if meta.get('stage') == 'ready':
             for leaf in ('body.png', 'preview.jpg', 'deepseek/AI实卷校对.html', 'deepseek/review.json'):

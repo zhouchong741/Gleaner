@@ -93,6 +93,26 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(status['phase'], 'idle')
         return status
 
+    def test_backup_requires_deleted_pages_even_without_annotations(self):
+        path = self.data/'archive.json'
+        record = dict(ids=[PAGE], count=1, wrong=0, title='练习', subject='数学',
+                      date='2026-12-19', deletedAt='2026-12-20T08:00:00+08:00')
+        state = dict(rev=2, data={}, deleted={PAGE:record})
+        path.write_text(json.dumps(state))
+        page = self.data/'papers'/PAGE/'page.json'
+        page.write_text(json.dumps(dict(id=PAGE, group=PAGE, stage='prepared')))
+        stage = self.home/'snapshot'
+        stage.mkdir()
+        backup.prepare(self.data, stage, backup.fingerprint(self.data))
+        self.assertEqual(json.loads((stage/'archive.json').read_text()), state)
+        self.assertEqual((stage/'papers'/PAGE/'body.png').read_bytes(), self.image.read_bytes())
+        page.write_text(json.dumps(dict(id=PAGE, group='a'*20, stage='prepared')))
+        with self.assertRaises(RuntimeError):
+            backup.fingerprint(self.data)
+        page.unlink()
+        with self.assertRaises(RuntimeError):
+            backup.fingerprint(self.data)
+
     def test_five_minutes_from_last_change_and_no_duplicate(self):
         self.assertEqual(self.service.status()['nextAt'], (self.now + 300) * 1000)
         self.advance(299)

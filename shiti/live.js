@@ -18,10 +18,10 @@ async function request(path,params,file){
  }
  if(res.ok&&res.headers.get('Content-Type')==='application/pdf')return res.blob()
  const value=await res.json()
- if(!res.ok)throw Error(value.error||'请求无法完成。')
+ if(!res.ok)throw Object.assign(Error(value.error||'请求无法完成。'),{status:res.status})
  return value
 }
-let catalog=[],current=null,rev=0,data,uid=0,busy=false,scanForm,scanPage
+let catalog=[],deletedPapers=[],current=null,rev=0,data,uid=0,busy=false,scanForm,scanPage
 let saving=null,dirty=false,saveTimer=null
 const paperCount=()=>new Set(catalog.map(p=>p.group)).size
 const pageName=p=>p.title+' · 第 '+p.part+' 页'
@@ -52,6 +52,7 @@ function initialPage(p){
 }
 function loadLibrary(payload){
  catalog=payload.library
+ deletedPapers=payload.deleted||[]
  rev=payload.rev
  data={name:'同学',space:0,answers:false,showNumber:false,days:2,notes:{},corrections:{},pages:{},...payload.data}
  // Old archives always stored the previous default (60), even when untouched.
@@ -258,34 +259,81 @@ function askRemovePaper(id){
  modal('确认删除整份试卷？',`<div class="trash-summary">
  <span class="tile">${icon('trash',22)}</span><div><h4>${esc(page.title)}</h4>
  <small>${esc(page.subject)} · ${esc(page.date)} · 共 ${pages.length} 页</small></div></div>
- <p>将移走这份试卷的<b>全部 ${pages.length} 页</b>、<b>${count} 道已收录错题</b>${pendingCount?'、'+pendingCount+' 道待核对题目':''}，以及关联的笔记、收藏和复习记录。</p>
- <p class="helper">扫描件和附件副本会一起移入废纸篓。原始图片、原版 PDF 和已导出的练习卷不受影响。</p>`,
+ <p>删除后，<b>全部 ${pages.length} 页</b>和<b>${count} 道已收录错题</b>${pendingCount?'、'+pendingCount+' 道待核对题目':''}将从日常列表和统计中隐藏。</p>
+ <p class="helper">扫描原件、附件、笔记、收藏和复习记录都会保留，不会自动清理。可随时在「试卷管理」的「历史已删除」中恢复整卷。</p>`,
  btn('close','取消','','','id="keepPaper"')+btn('confirmRemovePaper:'+id,'确认删除','trash','trash-confirm','id="confirmRemovePaper"'),'small trash-dialog')
  $('#keepPaper').focus({preventScroll:true})
 }
-async function removePaper(id){
- const p=findPage(id),confirm=$('#confirmRemovePaper')
- if(busy||route!=='papers'||!p||confirm?.dataset.do!=='confirmRemovePaper:'+id)return
- const ids=catalog.filter(other=>other.group===p.group).map(other=>other.id)
+function showDeletedPapers(){
+ if(busy||route!=='papers')return
+ const rows=deletedPapers.map(p=>{
+  const date=new Date(p.deletedAt)
+  const time=Number.isFinite(date.getTime())?today(date)+' '+pad(date.getHours())+':'+pad(date.getMinutes()):'未知'
+  return `<article class="deleted-paper"><div>
+   <h4>${esc(p.title)}</h4>
+   <p>${esc(p.subject)} · ${esc(p.date)} · 共 ${esc(p.count)} 页 · ${esc(p.wrong)} 道错题</p>
+   <small>删除时间　${time}</small></div>
+   ${btn('restorePaper:'+p.group,'恢复整卷','reset','soft','aria-label="恢复整卷「'+esc(p.title)+'」"')}</article>`
+ }).join('')
+ modal('历史已删除',rows?`<p class="helper">共 ${deletedPapers.length} 份试卷，不会自动清理。恢复整卷时，原件、附件、错题和复习记录会一起恢复。</p>${rows}`:empty('暂无已删除的试卷'),'','deleted-dialog')
+}
+function refreshPaperViews(){
+ const pages=new Set(catalog.map(p=>p.id)),groups=new Set(catalog.map(p=>p.group))
+ if((scanForm?.group&&!groups.has(scanForm.group))||(scanPage&&!pages.has(scanPage.id)))newScan()
+ if(quiz)quiz.keys=quiz.keys.filter(k=>get(k))
+ quizRows=[];quizPlan=null;study=null;dialogKey=null
+ // In-flight comparisons reference the old page objects even if the IDs still match.
+ for(const [id,entry] of printMatches)if(!pages.has(id)||entry.pending)printMatches.delete(id)
+ for(const key of printChoices.keys())if(!pages.has(JSON.parse(key)[0]))printChoices.delete(key)
+ for(const cache of [compareChoices,originalRuns,expandedExams]){
+  for(const group of cache.keys())if(!groups.has(group))cache.delete(group)
+ }
+ syncExamExpansion()
+}
+async function changePaperVisibility(action,key){
+ if(busy||route!=='papers')return
+ const restore=action==='restorePaper'
+ const button=restore?$$('.deleted-dialog .deleted-paper .btn').find(b=>b.dataset.do===action+':'+key):$('#confirmRemovePaper')
+ const group=restore?deletedPapers.find(p=>p.group===key)?.group:findPage(key)?.group
+ if(!group||button?.dataset.do!==action+':'+key)return
+ const ids=catalog.filter(p=>p.group===group).map(p=>p.id)
  const query=$('#paperSearch')?.value||''
  busy=true
- confirm.disabled=true
+ button.disabled=true
  try{
   await flush()
-  if(!confirm.isConnected)return
+  if(!button.isConnected)return
   closeDialog()
-  progress('正在将整份试卷移入废纸篓…')
-  const result=await request('deletePaper',{id,ids,confirm:p.group,rev})
+  progress(restore?'正在恢复整份试卷…':'正在将试卷移入「历史已删除」…')
+  let conflict
+  try{
+   if(restore)await request('restorePaper',{group,rev})
+   else await request('deletePaper',{id:key,ids,confirm:group,rev})
+  }catch(e){
+   // Refresh a stale list after a conflict, but never replay the user's choice.
+   if(e.status!==409)throw e
+   conflict=e
+  }
   loadLibrary(await request('library'))
-  if(scanForm?.group===p.group||scanPage?.group===p.group)newScan()
-  if(quiz)quiz.keys=quiz.keys.filter(k=>get(k))
-  study=null;dialogKey=null;compareChoices.delete(p.group)
+  refreshPaperViews()
+  const restored=restore&&!conflict&&catalog.find(p=>p.group===group)
+  if(restored)expandedExams.add(group)
   go('papers')
-  if(query&&catalog.length){
+  if(!restored&&query&&catalog.length){
    $('#paperSearch').value=query
    $('#papersList').innerHTML=paperList(query)
   }
-  toast(result.destination==='system'?'整份试卷已移入 Mac 废纸篓':'已移入拾题资料目录中的「废纸篓」')
+  if(conflict)throw conflict
+  if(restore!==catalog.some(p=>p.group===group))throw Error('试卷状态已更改，已重新载入试卷列表，请核对后再操作。')
+  if(restored){
+   const card=document.getElementById('pages-'+examPages(restored)[0].id)?.closest('.exam-card')
+   requestAnimationFrame(()=>{
+    if(!card?.isConnected||busy||$('.dialog'))return
+    card.querySelector('.exam-toggle').focus({preventScroll:true})
+    card.scrollIntoView({block:'start'})
+   })
+  }
+  toast(restore?'已恢复整份试卷':'整份试卷已移入「历史已删除」')
  }finally{
   finishProgress()
   busy=false
@@ -300,7 +348,7 @@ function papers(){
   const pages=examPages(findPage(focus.page))
   if(pages.length)return examWorkspace(pages)
  }
- return `${lead('我的试卷',`共 ${paperCount()} 份试卷，${catalog.length} 页。点卷名展开或收起，点缩略图直接处理该页。`,btn('go:scan','扫描试卷','plus','primary'))}
+ return `${lead('我的试卷',`共 ${paperCount()} 份试卷，${catalog.length} 页。点卷名展开或收起，点缩略图直接处理该页。`,btn('deletedPapers','历史已删除','clock')+btn('go:scan','扫描试卷','plus','primary'))}
  <section class="panel">${searchbar('paperSearch','搜索试卷名、学科或日期')}<div id="papersList" class="block">${paperList()}</div></section>`
 }
 function showPaper(kind){
@@ -766,7 +814,8 @@ async function handleLive(a,k){
    break
   }
   case 'removePaper':return askRemovePaper(k)
-  case 'confirmRemovePaper':return removePaper(k)
+  case 'deletedPapers':return showDeletedPapers()
+  case 'confirmRemovePaper':case 'restorePaper':return changePaperVisibility(a,k)
   case 'rename':
    current=findPage(k)
    modal('重命名试卷',`<label class="control">同一份试卷的所有页面会一起更名<input id="rename" value="${esc(current.title)}" maxlength="60"></label>`,btn('close','取消')+btn('doRename','保存','','primary'),'small')

@@ -142,6 +142,14 @@
 .trash-dialog .modbody .helper{margin-top:12px}
 .btn.trash-confirm{background:#c43646;color:#fff;border-color:#c43646}
 .btn.trash-confirm:hover:not(:disabled){background:#af2434;border-color:#af2434;color:#fff}
+.papers .lead,.papers .lead>.row{flex-wrap:wrap}
+.dialog.deleted-dialog{width:min(620px,100%)}
+.deleted-dialog .helper{margin-bottom:12px}
+.deleted-paper{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:16px 0;border-top:1px solid var(--line)}
+.deleted-paper:last-child{padding-bottom:0}
+.deleted-paper>div{min-width:0;flex:1 1 228px;overflow-wrap:anywhere}
+.deleted-paper p{font-size:13px;margin:5px 0 3px}
+.deleted-paper small{color:var(--quiet)}
 /* Device names come from macOS and can be much longer than the sidebar. */
 .device>span,#scanDevice>div,.settings-row [data-do="device"]{min-width:0}
 .device b,.settings-row [data-scanner-name],#scanDevice h4{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}

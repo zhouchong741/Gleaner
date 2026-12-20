@@ -10,6 +10,7 @@ work=$(mktemp -d "$report/运行.XXXXXX")
 app="$root/output/desktop/拾题验收.app"
 support="$work/本机资料"
 mkdir -p "$support"
+copied_pages=()
 if [[ -n "${SHITI_CHECK_FIXTURE:-}" ]]; then
   cp -p "$SHITI_CHECK_FIXTURE/archive.json" "$support/"
   mkdir -p "$support/papers"
@@ -20,6 +21,7 @@ if [[ -n "${SHITI_CHECK_FIXTURE:-}" ]]; then
     cp "$record"/{page.json,preview.jpg,body.png,body-ocr.json} "$page/"
     cp "$record/deepseek"/{AI实卷校对.html,review.json} "$page/deepseek/"
     if [[ -e "$record/aligned.png" ]]; then cp "$record/aligned.png" "$page/"; fi
+    copied_pages+=("$page")
   done
 fi
 # Only the opt-in test target contains the driver.
@@ -40,7 +42,12 @@ unset DEEPSEEK_API_KEY
 print "$work"
 "$app/Contents/MacOS/Shiti"
 if [[ "${1:-}" == --settings ]]; then
-  [[ -d "$support/废纸篓" ]]
+  # Logical deletion leaves every original scan in its existing page directory.
+  [[ ! -e "$support/废纸篓" && ! -e "$support/.pending-delete.json" ]]
+  for page in "${copied_pages[@]}"; do
+    [[ -s "$page/page.json" && -s "$page/preview.jpg" && -s "$page/body.png" &&
+       -s "$page/deepseek/review.json" && -s "$page/deepseek/AI实卷校对.html" ]]
+  done
 elif [[ "${1:-}" == --pickers ]]; then
   [[ -s "$work/days.png" && -s "$work/pdf.png" ]]
 elif [[ -n "${SHITI_CHECK_FIXTURE:-}" ]]; then

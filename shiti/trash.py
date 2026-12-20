@@ -1,12 +1,10 @@
-"""Move one complete exam and its own records to a recoverable folder."""
+"""Hide and restore a whole exam with one atomic archive write."""
 from datetime import datetime
-import os
 from pathlib import Path
 import re
-import subprocess
-import tempfile
 
 import engine as eng
+import paper_history
 
 
 def _ledger(state):
@@ -14,7 +12,7 @@ def _ledger(state):
 
 
 def recover(state):
-    """Under the service lock, finish or undo a batch interrupted by an exit."""
+    """Finish or roll back an interrupted move from version 1.11.1 or earlier."""
     ledger = _ledger(state)
     if not ledger.exists():
         return
@@ -44,19 +42,6 @@ def recover(state):
     batch.rmdir()
 
 
-def _destination(batch):
-    # Never put an isolated test library or a custom data folder in Finder's Trash.
-    if not os.environ.get('SHITI_HOME') and batch.parent.parent == Path.home()/'Library/Application Support/拾题':
-        try:
-            subprocess.run(['/usr/bin/trash', str(batch)], stdin=subprocess.DEVNULL,
-                           capture_output=True, timeout=8)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        if not batch.exists():
-            return 'system'
-    return 'local'
-
-
 def delete_paper(state, snapshot, params):
     """Called with the server mutex held and no active scanner or AI job."""
     root = eng.get_root(params.get('id'))
@@ -77,31 +62,41 @@ def delete_paper(state, snapshot, params):
         if src.is_symlink() or eng.read(src/'page.json') != page:
             raise ValueError('试卷资料不一致，无法删除。')
 
-    data = snapshot['data']
-    records = {}
-    for field, delim in [('pages', None), ('notes', '/'), ('corrections', ':')]:
-        entries = data.get(field, {})
-        selected = [k for k in entries if (k.partition(delim)[0] if delim else k) in ids]
-        records[field] = {k: entries.pop(k) for k in selected}
+    # No page, attachment or annotation is relocated. The marker covers incomplete
+    # captures too, but the user-facing counts include only pages they could see.
+    source = next((page for page in pages if page['id'] == group), None)
+    if not source or group in snapshot.get('deleted', {}):
+        raise ValueError('试卷记录不完整，无法删除。')
+    entries = snapshot['data'].get('pages', {})
+    marker = dict(ids=sorted(ids), title=source['title'], date=source['date'],
+                  subject=source['subject'], deletedAt=datetime.now().astimezone().isoformat(),
+                  count=len(visible), wrong=sum(len(entries.get(i, {}).get('boxes', [])) for i in visible))
+    deleted = {**snapshot.get('deleted', {}), group: marker}
+    return _commit(state, snapshot, deleted, marker['count'])
 
-    trash = state.parent/'废纸篓'
-    if trash.is_symlink() or eng.LIB.parent != state.parent:
-        raise ValueError('本机废纸篓位置异常。')
-    trash.mkdir(mode=0o700, exist_ok=True)
-    title = re.sub(r'[/\\:\x00-\x1f]', '_', first['title'])[:28]
-    stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-    batch = Path(tempfile.mkdtemp(prefix=f'拾题-{title}-{stamp}-', dir=trash))
-    rev = snapshot['rev']
-    try:
-        eng.write(_ledger(state), dict(folder=batch.name, ids=sorted(ids), rev=rev, data=records))
-        for ident in sorted(ids):
-            (eng.LIB/ident).rename(batch/ident)
-        eng.write(state, dict(rev=rev+1, data=data))
-    except Exception:
-        if _ledger(state).exists():
-            recover(state)
-        else:
-            batch.rmdir()
-        raise
-    _ledger(state).rename(batch/'错题记录.json')
-    return dict(rev=rev+1, count=len(ids), destination=_destination(batch))
+
+def restore_paper(state, snapshot, params):
+    group = params.get('group')
+    deleted = snapshot.get('deleted', {}).copy()
+    if not isinstance(group, str) or group not in deleted:
+        raise ValueError('未找到已删除的试卷，请刷新后重试。')
+    paper_history.hidden_ids(snapshot)
+    marker = deleted.pop(group)
+    visible = 0
+    for ident in marker['ids']:
+        page = eng.archived_page(ident)
+        if page.get('id') != ident or page.get('group') != group:
+            raise ValueError('试卷页与删除记录不一致，无法恢复。')
+        visible += page['stage'] != 'new'
+    if visible != marker['count']:
+        raise ValueError('试卷页数已变化，请检查资料库。')
+    return _commit(state, snapshot, deleted, visible)
+
+
+def _commit(state, snapshot, deleted, count):
+    updated = dict(snapshot, rev=snapshot['rev'] + 1, deleted=deleted)
+    paper_history.hidden_ids(updated)
+    if not deleted:
+        del updated['deleted']
+    eng.write(state, updated)
+    return dict(rev=updated['rev'], count=count)

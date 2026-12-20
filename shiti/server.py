@@ -22,6 +22,7 @@ START_FAILED='本机拾题服务未能启动，请检查应用及资料目录权
 try:
     import engine as eng
     import backup
+    import paper_history
     import trash
     import batch
     import teacher_batch
@@ -62,7 +63,7 @@ def save(payload):
         if not isinstance(data,dict) or not all(isinstance(data.get(k),dict) for k in ['pages','notes','corrections']):
             raise ValueError('错题本格式不正确。')
         rev=old['rev']+1
-        write(STATE,dict(rev=rev,data=data))
+        write(STATE,dict(old,rev=rev,data=paper_history.merge_save(old,data)))
         return dict(rev=rev)
 
 class Conflict(Exception):pass
@@ -157,6 +158,9 @@ def start_job(kind,params,raw,backups=None):
     global current
     with MUTEX:
         if current and current['status']=='busy':raise Conflict('已有任务正在进行，请等待完成。')
+        hidden=eng.hidden_pages()
+        if any(params.get(field) in hidden for field in ('id','group')):
+            raise ValueError('试卷已删除，请先在「历史已删除」中恢复。')
         if kind=='scan' and SCANNER_QUERY.locked():raise Conflict('正在检测扫描仪，请稍后再开始扫描。')
         jid=secrets.token_hex(12)
         job=dict(job=jid,kind=kind,status='busy',message='准备本机任务',started=int(time.time()*1000))
@@ -245,10 +249,16 @@ class Handler(BaseHTTPRequestHandler):
                     trash.recover(STATE)
                     state=archive()
                     pages=[eng.summary(p) for p in eng.catalog() if p['stage']!='new']
-                    snapshot=dict(**state,library=pages,job=current if current and current['status']=='busy' else None)
+                    snapshot=dict(rev=state['rev'],data=paper_history.visible_data(state),
+                                  deleted=paper_history.summaries(state),library=pages,
+                                  job=current if current and current['status']=='busy' else None)
                 return self.send(snapshot)
             if op=='ping':return self.send({'ok':not getattr(self.server,'stopping',False)})
-            if op=='job' and len(parts)==3 and parts[2] in jobs:return self.send(jobs[parts[2]].copy())
+            if op=='job' and len(parts)==3:
+                with MUTEX:
+                    job=jobs.get(parts[2])
+                    if job:job=job.copy()
+                if job:return self.send(job)
             if op=='editor' and len(parts)==3:return self.send({'html':eng.editor_doc(parts[2])[0]})
             if op=='file' and len(parts)==4:
                 root=eng.get_root(parts[2])
@@ -333,13 +343,16 @@ class Handler(BaseHTTPRequestHandler):
                 if current and current['status']=='busy' and op in ('backupNow','backupRestore'):
                     raise Conflict('请等待当前试卷任务完成。')
                 result=backups.action(op,params)
-            elif op=='deletePaper':
+            elif op in ('deletePaper','restorePaper'):
                 if current and current['status']=='busy':
-                    raise Conflict('已有任务正在进行，请等待完成后再删除。')
+                    raise Conflict('已有任务正在进行，请等待完成后再操作。')
                 state=archive()
                 if type(params.get('rev')) is not int or params['rev']!=state['rev']:
-                    raise Conflict('错题本已更新，请重新核对后再删除。')
-                result=trash.delete_paper(STATE,state,params)
+                    raise Conflict('错题本已更新，请重新核对后再操作。')
+                change=trash.delete_paper if op=='deletePaper' else trash.restore_paper
+                result=change(STATE,state,params)
+                # Completed jobs may still contain page data from the old catalog.
+                if op=='deletePaper':jobs.clear()
                 if backups:backups.changed()
             elif op in ['scan','crop','recognize','recognizeGroup','import','pdf','linkPDF','matchPDF','detach','rename']:
                 if op=='import' and not upload:raise ValueError('请选择图片。')
