@@ -1,7 +1,7 @@
 // The local service owns all backup settings. Never put them in the library
 // being backed up or pass a user-supplied path to the native storage picker.
 const backupUI=(()=>{
- const phases={backup:'正在加密备份',history:'正在读取历史版本',restore:'正在下载并恢复',retention:'正在整理历史版本'}
+ const phases={backup:'正在加密备份',history:'正在读取备份列表',restore:'正在下载并恢复',retention:'正在清理旧备份'}
  let status=null,pending='',readError='',actionError='',timer,sequence=0
  const visible=()=>$('#backupPanel')||$('#backupList')
  const running=()=>!!pending||!!(status&&status.phase!=='idle')
@@ -23,10 +23,11 @@ const backupUI=(()=>{
    <div class="backup-copy">
     <div class="row"><h3 id="backupTitle">备份与恢复</h3><span id="backupBadge" class="tag">正在读取</span></div>
     <p id="backupLast"></p>
+    <p>每个资料库仅保留最新一份。新备份通过校验后替换上一份。</p>
    </div>
    <div class="row backup-actions">
     <button id="backupToggle" data-do="backupToggle" role="switch" aria-checked="true" disabled>自动备份<i></i></button>
-    ${btn('backupHistory','历史版本','','','id="backupHistory" disabled')}
+    ${btn('backupHistory','恢复备份','','','id="backupHistory" disabled')}
     ${btn('backupNow','立即备份','','primary','id="backupNow" disabled')}
    </div>
    ${feedback()}
@@ -72,7 +73,7 @@ const backupUI=(()=>{
    const button=$('.backup-confirm .primary')
    const id=button.dataset.do.split(':')[1]
    button.disabled=!canRun()||!versions().some(s=>s.id===id)
-   text($('#backupConfirmNotice'),button.disabled?(readError||'备份状态已改变，请返回历史版本重新选择。'):'')
+   text($('#backupConfirmNotice'),button.disabled?(readError||'备份状态已改变，请返回备份列表重新选择。'):'')
   }
   for(const el of $$('.backup-feedback')){
    const message=el.querySelector('[data-backup-message]')
@@ -90,9 +91,9 @@ const backupUI=(()=>{
   $('#backupRefresh').disabled=running()&&!readError
   const items=versions()
   const html=items.map(s=>`<button type="button" class="backup-version" data-do="backupPick:${esc(s.id)}">
-   <span><strong>${esc(date(s.time))}</strong><small>${esc(s.source||'')} · ${esc(size(s.size))} · ${esc(s.id.slice(0,8))}</small></span>
+   <span><strong>${esc(s.source||'资料库')}</strong><small>${esc(date(s.time))} · ${esc(size(s.size))} · ${esc(s.id.slice(0,8))}</small></span>
    <span>恢复… ${icon('next',15)}</span></button>`).join('')||
-   (running()||readError||actionError||status?.error?'':'<p>暂无历史版本。</p>')
+   (running()||readError||actionError||status?.error?'':'<p>暂无可恢复的备份。</p>')
   // Polling must not replace a focused button or reset the scroll position.
   if(list.rendered!==html){list.innerHTML=html;list.rendered=html}
   for(const button of list.querySelectorAll('button'))button.disabled=!canRun()
@@ -116,7 +117,7 @@ const backupUI=(()=>{
   }
  }
  function history(){
-  modal('历史版本',`<div class="splitrow"><p>保留最近 30 天、12 周和 12 个月的备份版本。</p>
+  modal('恢复备份',`<div class="splitrow"><p>请选择来源。每个资料库仅显示最新一份已通过校验的备份。</p>
    ${btn('backupRefresh','刷新','reset','link','id="backupRefresh"')}</div>
    ${feedback()}<div id="backupList"></div>`,
    btn('close','关闭'),'backup-history')
@@ -124,7 +125,7 @@ const backupUI=(()=>{
  }
  function confirmRestore(item){
   modal('恢复到新目录？',`<h4>${esc(date(item.time))} · ${esc(size(item.size))}</h4>
-   <p>${esc(item.source||'')} · 版本 ${esc(item.id.slice(0,8))}</p>
+   <p>${esc(item.source||'资料库')} · 备份编号 ${esc(item.id.slice(0,8))}</p>
    <p class="block">确认后下载并解密这份备份。恢复会创建独立的资料库，保留当前资料，完成后可自行选择是否切换。</p>
    <p class="helper">切换后，新目录的自动备份默认暂停，可在设置中重新开启。</p>
    <p class="backup-error" id="backupConfirmNotice" role="status"></p>`,

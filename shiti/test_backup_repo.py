@@ -125,23 +125,41 @@ class BackupRepoTests(unittest.TestCase):
         self.assertEqual(self.run.call_args.args, ('restore', row['id'], '--verify', '--overwrite', 'never',
                                                   '--target', str(dest)))
 
-    def test_retention_selects_only_explicit_current_ids(self):
-        rows = [record(i) for i in range(31)]
-        other = record(50, self.library)
-        self.run.return_value = wire(rows[:30] + [other])
-        self.assertEqual(self.repo.retain(), 0)
+    def test_only_latest_is_kept_even_when_there_are_just_two(self):
+        for count in (2, 3, 32):
+            rows = [record(i) for i in range(count)]
+            latest = rows[-1]
+            other = record(50, self.library)
+            group = dict(host='gleaner-mac', tags=['gleaner'], keep=[latest], remove=rows[:-1])
+            unrelated = dict(host='gleaner-mac', tags=other['tags'], remove=[other])
+            self.run.side_effect = [wire(rows + [other]), wire([group, unrelated]), b'', wire([latest, other])]
+            self.assertEqual(self.repo.retain(latest['id']), count-1)
+            preview = self.run.call_args_list[-3].args
+            self.assertEqual(preview, ('forget', '--dry-run', '--host', 'gleaner-mac', '--tag', 'gleaner',
+                                       '--group-by', 'host,tags', '--keep-last', '1'))
+            self.assertEqual(self.run.call_args_list[-2].args, ('forget', '--group-by', 'host,tags',
+                                                                *(item['id'] for item in rows[:-1])))
+            self.assertEqual(self.run.call_args.args[0], 'snapshots')
+
+    def test_retention_requires_verified_latest_and_a_matching_preview(self):
+        old, new = record(1), record(2)
+        self.run.return_value = wire([new])
+        self.assertEqual(self.repo.retain(new['id']), 0)
         self.run.assert_called_once()
-        group = dict(host='gleaner-mac', tags=['gleaner'], keep=rows[1:], remove=rows[:1])
-        unrelated = dict(host='gleaner-mac', tags=other['tags'], remove=[other])
-        self.run.side_effect = [wire(rows + [other]), wire([group, unrelated]), b'']
-        self.assertEqual(self.repo.retain(), 1)
-        preview = self.run.call_args_list[-2].args
-        self.assertEqual(preview, ('forget', '--dry-run', '--host', 'gleaner-mac', '--tag', 'gleaner',
-                                   '--group-by', 'host,tags', '--keep-daily', '30', '--keep-weekly', '12',
-                                   '--keep-monthly', '12'))
-        self.assertEqual(self.run.call_args.args, ('forget', '--group-by', 'host,tags', rows[0]['id']))
-        for invalid in (dict(group, remove=[other]), dict(group, keep=rows[:-1], remove=rows[-1:])):
-            self.run.side_effect = [wire(rows), wire([invalid])]
+        for rows, ident in (([], new['id']), ([old, new], old['id']), ([new], 'latest'),
+                            ([old, dict(new, time=old['time'])], new['id'])):
+            self.run.return_value = wire(rows)
             with self.assertRaises(RuntimeError):
-                self.repo.retain()
+                self.repo.retain(ident)
+            self.assertEqual(self.run.call_args.args[0], 'snapshots')
+        plan = dict(host='gleaner-mac', tags=['gleaner'], keep=[new], remove=[old])
+        for invalid in (dict(plan, remove=[record(3, self.library)]), dict(plan, keep=[old], remove=[new]),
+                        dict(plan, keep=[new, old], remove=[]), dict(plan, remove=[new]), dict(plan, remove=[])):
+            self.run.side_effect = [wire([old, new]), wire([invalid])]
+            with self.assertRaises(RuntimeError):
+                self.repo.retain(new['id'])
             self.assertIn('--dry-run', self.run.call_args.args)
+        self.run.side_effect = [wire([old, new]), wire([plan]), b'', wire([new, record(3)])]
+        with self.assertRaises(RuntimeError):
+            self.repo.retain(new['id'])
+        self.assertEqual(self.run.call_args.args[0], 'snapshots')

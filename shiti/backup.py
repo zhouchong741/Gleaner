@@ -131,9 +131,9 @@ def transfer(state, ticket, repo):
                 snapshot = repo.backup(stage)
                 result.update(signature=task['signature'], last=snapshot)
                 try:
-                    repo.retain()
+                    repo.retain(snapshot['id'])
                 except Exception:
-                    result['warning'] = '备份已完成，历史版本整理未完成。'
+                    result['warning'] = '备份已完成，旧备份清理未确认。可点「立即备份」重试。'
             except Exception:
                 result['error'] = '备份未完成，请检查网络、远端空间和本机备份配置。'
             result['finished'] = time.time()
@@ -337,7 +337,7 @@ class Backups:
                               or not any(row['id'] == ident for row in self.snapshots or [])):
                 raise ValueError('请刷新备份历史后重新选择。')
             self.phase = 'restore' if restoring else 'history'
-            self.message = '正在恢复并校验…' if restoring else '正在读取历史版本…'
+            self.message = '正在恢复并校验…' if restoring else '正在读取最新备份…'
             self.error = ''
             if restoring:
                 self.restored = None
@@ -358,7 +358,12 @@ class Backups:
                     _write(self.state/'restore.json', dict(id=ident, key=restored['key']))
                     self.message = '已校验恢复副本，原资料库已保留。'
             else:
-                rows = self.repo.snapshots()
+                # Snapshots are newest first. An incomplete cleanup must not
+                # present older versions as the current recovery point.
+                latest = {}
+                for row in self.repo.snapshots():
+                    latest.setdefault(row['library'], row)
+                rows = list(latest.values())
                 with self.mutex:
                     self.snapshots = [dict(row, source='当前资料库' if row['library'] == self.library
                                            else '其他资料库') for row in rows]

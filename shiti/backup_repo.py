@@ -166,13 +166,19 @@ class Repository:
             raise RuntimeError('请使用空的专用恢复目录，原有资料不会被覆盖。') from None
         self._run('restore', snapshot_id, '--verify', '--overwrite', 'never', '--target', str(dest), timeout=1800)
 
-    def retain(self):
-        """Check Restic's policy preview and forget only exact IDs in our own group."""
+    def retain(self, verified_id):
+        """Keep the verified upload. Never infer a deletion target from a path or short ID."""
+        if not isinstance(verified_id, str) or not re.fullmatch('[a-f0-9]{64}', verified_id):
+            raise RuntimeError(_BAD_REPLY)
         rows = self._current()
-        if len(rows) <= 30:
+        if not rows or rows[0]['id'] != verified_id:
+            raise RuntimeError('最新备份与已核验的版本不一致，已保留原备份。')
+        if len(rows) == 1:
             return 0
+        if _timestamp(rows[0]['time']) <= _timestamp(rows[1]['time']):
+            raise RuntimeError('无法确定最新备份，已保留原备份。')
         plan = _array(self._run('forget', '--dry-run', '--host', _HOST, '--tag', ','.join(self._tags),
-                                *_GROUP, '--keep-daily', '30', '--keep-weekly', '12', '--keep-monthly', '12'))
+                                *_GROUP, '--keep-last', '1'))
         # --tag also matches supersets. Require exact group membership, even in a shared repo.
         groups = [g for g in plan if isinstance(g, dict) and g.get('host') == _HOST
                   and g.get('tags') in (self._tags, self._tags[::-1])]
@@ -180,14 +186,15 @@ class Repository:
             raise RuntimeError(_BAD_REPLY)
         group = groups[0]
         keep, remove = group.get('keep'), group.get('remove') or []
-        if not isinstance(keep, list) or not isinstance(remove, list):
+        if not isinstance(keep, list) or len(keep) != 1 or not isinstance(remove, list):
             raise RuntimeError(_BAD_REPLY)
-        entries = [_snapshot(item) for item in keep + remove]
-        if (any(not item for item in entries) or len(entries) != len(rows) or
-                {item['id'] for item in entries} != {row['id'] for row in rows} or
-                rows[0] not in entries[:len(keep)]):
+        older = [_snapshot(item) for item in remove]
+        if (_snapshot(keep[0]) != rows[0] or len(older) != len(rows)-1 or
+                any(not item or item['library'] != self.library or item['id'] == verified_id for item in older)
+                or {item['id'] for item in older} != {row['id'] for row in rows[1:]}):
             raise RuntimeError('远端备份列表已变化，本次未清理历史记录。')
-        if remove:
-            # Restic disallows --host/--tag with explicit IDs. Do not prune shared data.
-            self._run('forget', *_GROUP, *(item['id'] for item in remove), timeout=300)
-        return len(remove)
+        # An upload racing the preview must never be included in this deletion.
+        self._run('forget', *_GROUP, *(item['id'] for item in older), timeout=300)
+        if self._current() != [rows[0]]:
+            raise RuntimeError('未能核对清理结果，请重新检查备份。')
+        return len(older)

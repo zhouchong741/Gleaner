@@ -167,6 +167,7 @@ class BackupTests(unittest.TestCase):
         self.repo.retain.side_effect = RuntimeError('PRIVATE')
         self.advance(1)
         state = self.finish()
+        self.repo.retain.assert_called_once_with(SAVED['id'])
         self.assertEqual(state['last'], SAVED)
         self.assertFalse(state['dirty'] or state['error'])
         self.assertTrue(state['message'])
@@ -234,6 +235,7 @@ class BackupTests(unittest.TestCase):
     def test_history_requires_known_id_and_restores_to_separate_opt_in_library(self):
         with self.assertRaises(ValueError):
             self.service.action('backupRestore', dict(id=SAVED['id']))
+        self.repo.snapshots.return_value = [OTHER, SAVED, dict(SAVED, id='c' * 64)]
         history = self.remote('backupHistory')
         self.assertEqual(history['last'], SAVED)
         self.assertEqual([r['source'] for r in history['snapshots']], ['其他资料库', '当前资料库'])
