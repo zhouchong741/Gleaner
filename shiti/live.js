@@ -39,10 +39,40 @@ const findQ=(id,pid)=>(findPage(pid)||current)?.questions?.find(q=>q.id===id)
 // A linked page defaults to its original, including attachments from older libraries.
 // A manual AI choice applies only to that particular version of the attachment.
 const selectedTeacher=p=>!!p.teacher&&state(p)?.aiVersion!==p.teacher.version
+// A manual rectangle retains the ID of the question used to start it. A
+// larger rectangle can also contain other parts of that same exercise.
+// Both the saved box and page.questions use 900-unit page coordinates.
+function selectedParts(page,box){
+ if(box.kind!=='manual'||box.poly||!box.id||/^0-0-/.test(box.id))return []
+ const family=box.id.match(/^(.+)-\d+$/)?.[1]
+ if(!family)return []
+ const parts=page.questions.filter(q=>
+  q.id.match(/^(.+)-\d+$/)?.[1]===family&&
+  q.x>=box.x-1&&q.y>=box.y-1&&q.x+q.w<=box.x+box.w+1&&q.y+q.h<=box.y+box.h+1)
+ return parts.length>1&&parts.some(q=>q.id===box.id)?parts:[]
+}
+function partLabel(q){
+ return '('+q.id.split('-').at(-1)+')'
+}
+function partTitle(parts){
+ const id=parts[0].id.replace(/-\d+$/,'')
+ return '第 '+id+' 题 · '+parts.length+' 小问'
+}
 function meta(b){
  const p=pageFor(b),q=findQ(b.id,p.id)
  const fix=data.corrections[p.id+':'+b.id]
  const f=q||{title:b.poly?'自由选区':'矩形选区',topic:'人工圈选'}
+ const parts=selectedParts(p,b)
+ if(parts.length){
+  const collect=field=>parts.map(part=>{
+   const edit=data.corrections[p.id+':'+part.id]
+   const value=edit?.[field]??part[field]
+   return value?partLabel(part)+' '+value:''
+  }).filter(Boolean).join('　')
+  return {...f,title:esc(partTitle(parts)),answer:collect('answer'),explain:collect('explain'),
+   keywords:parts.map(part=>[part.keywords,...(data.corrections[p.id+':'+part.id]?.lines||[])].join(' ')).join(' '),
+   instruction:parts[0].instruction||'请完成下列题目。'}
+ }
  return {...f,answer:fix?.answer??q?.answer??'',explain:fix?.explain??q?.explain??'',
   keywords:(q?.keywords||'')+' '+(fix?.lines?.join(' ')||''),instruction:q?.instruction||'请完成下列题目。'}
 }
@@ -90,7 +120,7 @@ function applyCorrections(doc){
 }
 function crop(b,clean=false,hide=false,target=null){
  const p=pageFor(b)
- if(clean&&!target&&!b.printLayer&&selectedTeacher(p)){
+ if(clean&&!target&&!b.printLayer&&selectedTeacher(p)&&!selectedParts(p,b).length){
   const match=autoItem(autoReport(p),asLocal(b))
   if(match?.matched)b=match
  }

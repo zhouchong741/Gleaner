@@ -46,7 +46,7 @@ const pad=n=>String(n).padStart(2,'0')
 const today=(d=new Date())=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`
 const dateLabel=d=>new Date(d+'T12:00:00').toLocaleDateString('zh-CN',{month:'long',day:'numeric'})
 
-let route='home',focus=null,blank=false,timer,filter='全部',search='',topic='全部',clean=false,quiz=null,study=null,practiceFilter='待复习',dialogKey=null,detailClean=false
+let route='home',focus=null,blank=false,timer,filter='全部',search='',topic='全部',clean=false,quiz=null,study=null,practiceFilter='待复习',dialogKey=null
 
 const record=b=>data.notes[code(b)]||{}
 const update=(b,p)=>{data.notes[code(b)]={...record(b),...p};save()}
@@ -233,16 +233,29 @@ function bookCards(list=bookSelection()){
 function chooseFilter(f,t='全部'){
  search='';topic=t;filter=f;go('book')
 }
-function detail(key,reset=true){
+function detail(key,showClean=clean){
  current=pageFor(get(key))
  const b=get(key),m=meta(b),r=record(b)
- if(reset){detailClean=clean;dialogKey=b.key}
- modal(`${esc(m.topic)}　${m.title}`,`<div class="splitrow">${stateTag(b)}${tabs(['批改卷','空白题'],detailClean?'空白题':'批改卷','detailView')}</div>
- <div class="detail-question">${crop(b,detailClean)}</div>
+ dialogKey=b.key
+ modal(`${esc(m.topic)}　${m.title}`,`<div class="splitrow">${stateTag(b)}${tabs(['批改卷','空白题'],null,'detailView')}</div>
+ <div class="detail-question detail-views">${crop(b)}${crop(b,true)}</div>
  <div class="block splitrow"><small>题目来源　${esc(pageName(pageFor(b)))}</small>${findQ(b.id,b.pid)?btn('editText:'+b.id,'校正题面','quiz','link'):''}</div>
  <details class="answer"><summary>参考答案与解析</summary><h3>${esc(m.answer||'请对照原卷核对')}</h3><p>${esc(m.explain)}</p></details>
  <label class="control"><strong>错因笔记</strong><textarea aria-label="错因笔记" id="note" rows="3" maxlength="300" placeholder="记录孩子的解题思路或易错点，输入自动保存">${esc(r.note)}</textarea></label>`,
  btn('edit:'+key,'重新圈选','scan')+(b.ok?btn('master:'+key,mastery(b)?'移回待复习':'标为已掌握','good','soft')+btn('close','完成','','primary'):btn('edit:'+key,'去校对确认','pencil','primary')))
+ setDetailView(showClean?'空白题':'批改卷')
+}
+// Keep both crops mounted. Reopening the dialog on each click would replay
+// its entrance animation and reset focus, the explanation and scroll position.
+function setDetailView(mode){
+ const views=$('.detail-views')
+ if(!views)return
+ views.classList.toggle('show-blank',mode==='空白题')
+ for(const button of $$('.dialog [data-do^="detailView:"]')){
+  const selected=button.dataset.do==='detailView:'+mode
+  button.classList.toggle('chosen',selected)
+  button.setAttribute('aria-pressed',selected)
+ }
 }
 function formatControls(s){
  return `<div class="settings-row">答题留白<select id="space" aria-label="答题留白">${opt(0,'自动紧凑',s.space)+opt(60,'标准',s.space)+opt(120,'宽松',s.space)}</select></div>`+
@@ -369,7 +382,7 @@ function action(act){
   case 'filter':chooseFilter(k);break
   case 'view':clean=k==='空白题';render();break
   case 'detail':detail(k);break
-  case 'detailView':detailClean=k==='空白题';detail(dialogKey,false);break
+  case 'detailView':setDetailView(k);break
   case 'star':{
    const b=get(k);update(b,{star:!record(b).star})
    $('#books').innerHTML=bookCards()
@@ -520,7 +533,7 @@ function saveText(){
  }
  closeDialog()
  if(route!=='spark'&&get(dialogKey)?.id===id){
-  detailClean=true;detail(dialogKey,false)
+  detail(dialogKey,true)
  }
  toast('已更新空白题和练习卷')
 }

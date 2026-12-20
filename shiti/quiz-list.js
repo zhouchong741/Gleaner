@@ -11,9 +11,12 @@ function quizListPanel(){
  const cards=checked().map(b=>{
   const p=pageFor(b),index=p.questions.findIndex(q=>q.id===b.id),question=p.questions[index]
   if(!drawings.has(p.id))drawings.set(p.id,correctedSheet(p).querySelectorAll(':scope > svg'))
-  const text=quizSummary(drawings.get(p.id)?.[index],question)
+  const svgs=drawings.get(p.id),parts=selectedParts(p,b)
+  const text=parts.length?parts.map(q=>partLabel(q)+' '+quizSummary(svgs[p.questions.indexOf(q)],q)).join('　'):
+   quizSummary(svgs[index],question)
   const name=question?.topic||question?.title||'人工圈选'
   const number=!question?(b.poly?'自由选区':'矩形选区'):
+   parts.length?'原'+partTitle(parts):
    question.numberPending||/^0-0-/.test(question.id)||question.title?.includes('题号待核对')?'题号待核对':`原第 ${question.id} 题`
   const details=[`第 ${p.part} 页`,number,status(b)]
   const search=quizQuery([p.title,p.subject,p.date,name,text,question?.instruction,...details].join(' '))

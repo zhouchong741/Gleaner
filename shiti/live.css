@@ -26,6 +26,11 @@
  #rail .rail-end .device{padding-block:8px;margin-bottom:8px}
 }
 .entry-foot .row{flex-shrink:0}
+/* Reserve the taller crop's space even when its partner has different bounds. */
+.detail-views{display:grid;grid-template-columns:minmax(0,1fr)}
+.detail-views>.sheet-img{grid-area:1/1}
+.detail-views.show-blank>.sheet-img:first-child,
+.detail-views:not(.show-blank)>.sheet-img:last-child{visibility:hidden}
 /* Analysis uses one page scroll, with the same topic order and colors on both sides. */
 .topic-panels{grid-template-columns:minmax(0,1.12fr) minmax(0,1fr)}
 .topic-panels .panel{display:flex;flex-direction:column;container-type:inline-size}

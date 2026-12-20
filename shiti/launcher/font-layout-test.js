@@ -37,6 +37,37 @@ const stable=before=>{
    i>=8&&(i-8)%5===0?v===before[i]:Math.abs(v-before[i])<1.1),'question, neighbor or page shifted')
 }
 const condensed=s=>s.replace(/\s+/gu,'')
+// Each selected exercise still counts once. Its AI print layer must include
+// all and only the enclosed sibling prompts, with one shared illustration.
+function checkParts(){
+ const i=quizRows.findIndex(r=>r.b.kind==='manual'&&r.b.id==='5-1'&&r.p.part===4)
+ check(i>=0,'missing multi-part fixture')
+ const {p,b}=quizRows[i]
+ const group=selectedParts(p,b)
+ check(group.map(q=>q.id).join(',')==='5-1,5-2,5-3','wrong selected parts')
+ const original=p.original.querySelectorAll(':scope > svg')
+ const prompt=svg=>condensed(Array.from(svg.querySelectorAll('text'))
+  .filter(t=>!t.closest('.origNum')).map(t=>t.textContent).join(''))
+ const expected=group.map(q=>prompt(original[p.questions.indexOf(q)]))
+ const card=$$('.quiz-pick').find(n=>n.querySelector('input').dataset.key===b.key)
+ check(expected.every(text=>text&&condensed(card.querySelector('.quiz-summary').textContent).includes(text)),'incomplete summary')
+ const actual=document.getElementById(layerID(i))
+ const children=actual.querySelectorAll(':scope > svg')
+ check(children.length===3&&actual.querySelectorAll('[data-ai-figure]').length===1,'wrong layer contents')
+ group.forEach((q,j)=>{
+  check(prompt(children[j])===expected[j],'prompt changed')
+  check(children[j].querySelector('.origNum')?.textContent==='('+(j+1)+')','part label')
+  check(meta(b).answer.includes(q.answer)&&meta(b).explain.includes(q.explain),'missing part in appendix')
+ })
+ const count=box=>document.getElementById(aiPrintItem(p,box).printLayer).querySelectorAll(':scope > svg').length
+ check(count({...b,h:group[2].y-b.y+1})===2,'partial third prompt')
+ check(count({...b,h:group[1].y-b.y})===1,'single prompt expanded')
+ check(count({...b,kind:'ai'})===1,'automatic box expanded')
+ check(count({...b,poly:[[0,0],[1,0],[1,1]]})===1,'lasso expanded')
+ check(count({...b,y:0,h:b.y+b.h,w:900,x:0})===3,'unrelated question included')
+ check(aiPrintItem(p,b).printLayer===actual.id,'multi-part layer cache collision')
+ return actual
+}
 const copy=document.createElement('div')
 copy.style.cssText='position:fixed;top:0;left:0;visibility:hidden;pointer-events:none'
 // WebKit does not reliably measure text under <defs>. Measure the exact cloned
@@ -157,12 +188,13 @@ try{
  await pause(180)
  stable(before)
  for(const test of cases)await inspect(test)
+ const group=checkParts()
  check(!blocked&&!dirty&&rev===revision,'archive changed or unexpected request')
  // Verify that each actual native renderer receives the same text layers
  // and the cropped PNG, not a temporary URL or an on-screen switch.
  shitiPrintPayload=()=>{
   const job=payload()
-  captured=job.count===2&&job.html.includes(diagram)&&cases.every(t=>job.html.includes('id="'+layerID(t.index)+'"'))&&
+  captured=job.count===2&&job.html.includes(diagram)&&job.html.includes(group.outerHTML)&&cases.every(t=>job.html.includes('id="'+layerID(t.index)+'"'))&&
    !job.html.includes('quiz-marker')&&!job.html.includes('quiz-inline')&&!job.html.includes(apiRoot)
   return job
  }

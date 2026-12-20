@@ -2,17 +2,35 @@
 // selection or an adopted PDF crop can be much larger than that SVG.
 const aiPrintLayers=new WeakMap()
 let aiPrintSequence=0
-function aiPrintLayer(sheet,svg){
- const previous=aiPrintLayers.get(svg)
- const signature=svg.outerHTML
+function aiPrintLayer(sheet,svgs,parts){
+ // Two selections can start on the same child but end on different ones.
+ const key=JSON.stringify(parts.map(q=>q.id))
+ const variants=aiPrintLayers.get(svgs[0])||new Map()
+ const previous=variants.get(key)
+ const signature=svgs.map(svg=>svg.outerHTML).join('')
  if(previous?.signature===signature&&previous.layer.isConnected)return previous.layer.id
  // Keep the page's coordinate transform. Never replace a layer still used
  // by another preview or by a print job that is embedding its resources.
  const layer=sheet.cloneNode(false)
  layer.id='aiPrintQuestion'+(++aiPrintSequence)
- layer.append(svg.cloneNode(true))
+ for(const [i,svg] of svgs.entries()){
+  const copy=svg.cloneNode(true)
+  if(parts.length){
+   // Preserve the individual prompt verbatim. Give each part a local
+   // number in the existing number slot, independent of the page heading.
+   const number=copy.querySelector('.origNum text')
+   if(number){
+    const prompt=Array.from(copy.querySelectorAll('text')).filter(t=>!t.closest('.origNum'))
+     .map(t=>t.textContent).join('').trim()
+    if(/^[（(]\d+[)）]/.test(prompt))number.remove()
+    else number.textContent=partLabel(parts[i])
+   }
+  }
+  layer.append(copy)
+ }
  document.getElementById('art').append(layer)
- aiPrintLayers.set(svg,{signature,layer})
+ variants.set(key,{signature,layer})
+ aiPrintLayers.set(svgs[0],variants)
  return layer.id
 }
 
@@ -37,22 +55,26 @@ function aiPrintWarning(q,box,svg){
 function aiPrintItem(page,box,showNumber=false){
  const index=page.questions?.findIndex(q=>q.id===box.id)??-1
  const question=page.questions?.[index]
- const sheet=document.getElementById((showNumber?'blankSheet':'unnumbered')+page.id)
+ const parts=selectedParts(page,box)
+ const sheet=document.getElementById((showNumber||parts.length?'blankSheet':'unnumbered')+page.id)
  if(!sheet)throw Error('AI 题面尚未加载，请重新打开试卷。')
  // The page also has sibling text nodes for section instructions. Only
  // direct SVG children correspond to the ordered recognition results.
- const svg=question&&sheet.querySelectorAll(':scope > svg')[index]
- if(question&&!svg)throw Error('未找到对应的 AI 题面，请重新打开试卷。')
- const reviewNote=aiPrintWarning(question,box,svg)
+ const nodes=sheet.querySelectorAll(':scope > svg')
+ const questions=parts.length?parts:question?[question]:[]
+ const svgs=questions.map(q=>nodes[page.questions.indexOf(q)])
+ if(svgs.some(svg=>!svg))throw Error('未找到对应的 AI 题面，请重新打开试卷。')
+ const reviewNote=questions.length?questions.map((q,i)=>aiPrintWarning(q,parts.length?q:box,svgs[i])).find(Boolean):
+  aiPrintWarning(null,box,null)
  const item={...box,pid:page.id,part:page.part,
   title:question?.topic||question?.title||'手动选区',
-  instruction:question?.instruction||'',needsReview:!!reviewNote,reviewNote,
-  printLayer:svg?aiPrintLayer(sheet,svg):sheet.id}
- // Unmatched manual selections keep their rectangle or lasso. Matched
- // ones print the complete independent question, including its table.
- if(question){
+  instruction:questions[0]?.instruction||'',needsReview:!!reviewNote,reviewNote,
+  printLayer:svgs.length?aiPrintLayer(sheet,svgs,parts):sheet.id}
+ // A grouped selection keeps its own bounds, including the shared figure
+ // and writing space. Never copy the full page or adjoining exercises.
+ if(question&&!parts.length){
   const {x,y,w,h}=question
-  const height=h*(Number(svg.dataset.heightRatio)||1)
+  const height=h*(Number(svgs[0].dataset.heightRatio)||1)
   Object.assign(item,{x,y:Math.max(0,y+h-height),w,h:height})
   delete item.poly
  }

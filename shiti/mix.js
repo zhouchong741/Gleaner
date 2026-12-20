@@ -82,7 +82,7 @@ function printRow(b){
     entry.page.items.find(it=>it.pid===p.id&&it.key===local.key):null
   const report=autoReport(p)
   const match=cached||(sameRegion(saved,local)?saved:autoItem(report,local))
-  if(match?.matched&&!b.poly)original={...b,...match,printLayer:'teacherSheet'+p.id}
+  if(match?.matched&&!b.poly&&!selectedParts(p,local).length)original={...b,...match,printLayer:'teacherSheet'+p.id}
   else{
    // A failed match affects the crop confidence, not the user's chosen source.
    if(match&&!match.matched)note='未定位原题，请核对'
