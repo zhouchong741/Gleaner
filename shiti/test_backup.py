@@ -1,5 +1,7 @@
 """Offline scheduler and recovery tests using real local snapshots and simulated uploads."""
 import json
+import hashlib
+from PIL import Image
 from pathlib import Path
 import sys
 import tempfile
@@ -19,10 +21,21 @@ OTHER = dict(SAVED, id='b' * 64, library='c' * 32)
 def library(folder, rev):
     page = folder/'papers'/PAGE
     (page/'deepseek').mkdir(parents=True)
-    (page/'page.json').write_text(json.dumps(dict(id=PAGE, stage='ready')))
-    for file in ('body.png', 'preview.jpg', 'deepseek/AI实卷校对.html', 'deepseek/review.json'):
-        (page/file).write_bytes(b'fixture')
-    (folder/'archive.json').write_text(json.dumps(dict(rev=rev, data=dict(pages={PAGE: {}}))))
+    image = Image.new('RGB',(60,80),'white')
+    for name in ('original.png','original.jpg','body.png','preview.jpg'):
+        image.save(page/name)
+    body = hashlib.sha256((page/'body.png').read_bytes()).hexdigest()
+    meta = dict(id=PAGE,stage='ready',group=PAGE,part=1,created='2026',date='2026-12-19',
+                subject='数学',title='练习',body=body)
+    (page/'page.json').write_text(json.dumps(meta))
+    (page/'body-ocr.json').write_text(json.dumps(dict(sha256=body,rows=[])))
+    q = dict(id='1',x=1,y=2,w=3,h=4,status='none',title='一',lines=['1+1'])
+    doc = ('<defs id="art"><g id="markedSheet"><image width="900" height="1200"/></g>'
+           '<g id="blankSheet"></g></defs>\nconst questions='+json.dumps([q]))
+    (page/'deepseek/AI实卷校对.html').write_text(doc)
+    (page/'deepseek/review.json').write_text(json.dumps(dict(questions=[q],run=dict(sha256=body))))
+    (page/'scanner.log').write_bytes(b'fixture')
+    (folder/'archive.json').write_text(json.dumps(dict(rev=rev, data=dict(pages={PAGE: dict(boxes=[])}))))
     (folder/'废纸篓').mkdir()
     (folder/'废纸篓'/'deleted').write_bytes(b'deleted')
 
@@ -37,7 +50,7 @@ class BackupTests(unittest.TestCase):
         self.primary = self.home/'primary'
         self.primary.write_text(str(self.data) + '\n')
         library(self.data, 1)
-        self.image = self.data/'papers'/PAGE/'body.png'
+        self.log = self.data/'papers'/PAGE/'scanner.log'
         self.now = 1800000000
         self.repo = Mock(spec=backup.Repository)
         self.repo.configured.return_value = True
@@ -100,12 +113,12 @@ class BackupTests(unittest.TestCase):
         state = dict(rev=2, data={}, deleted={PAGE:record})
         path.write_text(json.dumps(state))
         page = self.data/'papers'/PAGE/'page.json'
-        page.write_text(json.dumps(dict(id=PAGE, group=PAGE, stage='prepared')))
+        page.write_text(json.dumps(dict(json.loads(page.read_bytes()),stage='prepared')))
         stage = self.home/'snapshot'
         stage.mkdir()
         backup.prepare(self.data, stage, backup.fingerprint(self.data))
         self.assertEqual(json.loads((stage/'archive.json').read_text()), state)
-        self.assertEqual((stage/'papers'/PAGE/'body.png').read_bytes(), self.image.read_bytes())
+        self.assertEqual((stage/'papers'/PAGE/'scanner.log').read_bytes(), self.log.read_bytes())
         page.write_text(json.dumps(dict(id=PAGE, group='a'*20, stage='prepared')))
         with self.assertRaises(RuntimeError):
             backup.fingerprint(self.data)
@@ -116,7 +129,7 @@ class BackupTests(unittest.TestCase):
     def test_five_minutes_from_last_change_and_no_duplicate(self):
         self.assertEqual(self.service.status()['nextAt'], (self.now + 300) * 1000)
         self.advance(299)
-        self.image.write_bytes(b'new scan')
+        self.log.write_bytes(b'new scan')
         self.service.changed()
         self.advance(299)
         self.assertFalse(self.jobs)
@@ -129,7 +142,7 @@ class BackupTests(unittest.TestCase):
         self.advance(300)
         self.assertEqual(len(self.jobs), 1)
         self.assertFalse(self.service.status()['dirty'])
-        self.image.write_bytes(b'changed while closed')
+        self.log.write_bytes(b'changed while closed')
         self.assertTrue(self.open().status()['dirty'])
 
     def test_toggle_persists_manual_still_works(self):
@@ -144,7 +157,7 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(self.finish()['dirty'])
         self.service.action('backupNow', {})  # explicit request even if unchanged
         self.finish()
-        self.image.write_bytes(b'edited')
+        self.log.write_bytes(b'edited')
         self.service.changed()
         self.service.action('backupToggle', dict(enabled=True))
         self.advance(299)
@@ -164,9 +177,9 @@ class BackupTests(unittest.TestCase):
         copy = state/(backup.PREFIX + ticket)
         self.assertEqual({f.name for f in copy.iterdir()}, {'archive.json', 'papers', '废纸篓'})
         self.assertEqual((copy/'废纸篓'/'deleted').read_bytes(), b'deleted')
-        self.image.write_bytes(b'edited during upload')
+        self.log.write_bytes(b'edited during upload')
         self.service.changed()
-        self.assertEqual((copy/'papers'/PAGE/'body.png').read_bytes(), b'fixture')
+        self.assertEqual((copy/'papers'/PAGE/'scanner.log').read_bytes(), b'fixture')
         self.assertTrue(self.finish()['dirty'])
         self.advance(299)
         self.assertEqual(len(self.jobs), 1)
@@ -215,7 +228,7 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(len(self.jobs), 1)
         self.service = self.open()
         self.assertEqual(self.service.status()['phase'], 'backup')
-        self.image.write_bytes(b'edit before closing')
+        self.log.write_bytes(b'edit before closing')
         self.service.changed()
         self.service.tick(exiting=True)
         self.assertEqual(len(self.jobs), 2)
@@ -285,7 +298,7 @@ class BackupTests(unittest.TestCase):
             def malformed(ident, stage):
                 library(stage, 2)
                 if kind == 'link':
-                    (stage/'papers'/PAGE/'link').symlink_to(self.image)
+                    (stage/'papers'/PAGE/'link').symlink_to(self.log)
                 elif kind == 'missing':
                     (stage/'papers'/PAGE/'deepseek'/'review.json').unlink()
                 else:
@@ -295,7 +308,7 @@ class BackupTests(unittest.TestCase):
             self.assertTrue(status['error'])
             self.assertIsNone(status['restored'])
             self.assertFalse(list(self.restore.iterdir()))
-            self.assertEqual(self.image.read_bytes(), b'fixture')
+            self.assertEqual(self.log.read_bytes(), b'fixture')
 
     def test_linked_source_refused_and_retried_after_repair(self):
         link = self.data/'废纸篓'/'link'
@@ -318,6 +331,41 @@ class BackupTests(unittest.TestCase):
         self.assertIsNone(state['restored'])
         self.repo.restore.assert_not_called()
         self.assertFalse(list(external.iterdir()))
+
+    def test_damaged_pages_never_replace_last_good_copy(self):
+        self.service.action('backupNow', {})
+        self.finish()
+        self.repo.reset_mock()
+        page = self.log.parent
+        for name in ('original.png','deepseek/review.json','deepseek/AI实卷校对.html',
+                     'body.png','body-ocr.json','preview.jpg'):
+            file = page/name
+            original = file.read_bytes()
+            with self.subTest(name=name):
+                if name=='original.png':
+                    file.unlink()
+                    with self.assertRaises(RuntimeError):
+                        self.service.action('backupNow', {})
+                    Image.new('RGB',(60,80),'red').save(file)
+                else:
+                    file.write_bytes(b'{')
+                self.service.action('backupNow', {})
+                status = self.finish()
+                self.assertEqual(status['last'],SAVED)
+                self.assertTrue(status['error'] and status['dirty'])
+                self.repo.backup.assert_not_called()
+                self.repo.retain.assert_not_called()
+                file.write_bytes(original)
+        self.service.action('backupNow', {})
+        self.assertFalse(self.finish()['error'])
+        self.repo.retain.assert_called_once()
+
+    def test_skip_only_unchanged_validated_pages(self):
+        self.service.action('backupNow', {})
+        self.finish()
+        with patch('page_health.ready_summary',side_effect=AssertionError):
+            self.service.action('backupNow', {})
+            self.assertFalse(self.finish()['error'])
 
     def test_unconfigured_never_launches(self):
         self.repo.configured.return_value = False

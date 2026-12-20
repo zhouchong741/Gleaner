@@ -48,3 +48,61 @@ def valid_selections(entry):
         if len({b['key'] for b in boxes})!=len(boxes):
             return False
     return True
+
+
+def verify_page(root, previous):
+    """Check the private snapshot, never import engine or open the user's live home."""
+    import hashlib
+    from PIL import Image
+
+    page = metadata(root)
+    stage = page['stage']
+    if stage == 'new':
+        return None
+    hashes = {}
+    for file in sorted(root.rglob('*')):
+        if file.is_file():
+            with file.open('rb') as stream:
+                hashes[file.relative_to(root).as_posix()] = hashlib.file_digest(stream,'sha256').hexdigest()
+    # Replacing a scan creates a new page. Re-cropping and linking a PDF
+    # must never replace the original or silently discard the raw acquisition.
+    originals = {k:v for k,v in hashes.items() if k=='original.png' or k.startswith('originals/')}
+    if 'original.png' not in originals or previous and previous['originals']!=originals:
+        raise ValueError('扫描原件缺失或变化。')
+    digest = hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()
+    checked = dict(version=1, digest=digest, originals=originals)
+    if checked == previous:
+        return checked
+
+    def image(name):
+        with Image.open(root/name) as im:
+            im.load()
+            return im.size
+
+    image('original.png')
+    image('original.jpg')
+    if stage == 'local':
+        return checked
+    body = hashes['body.png']
+    ocr = json.loads((root/'body-ocr.json').read_bytes())
+    if body != page['body'] or ocr['sha256'] != body or not isinstance(ocr['rows'],list):
+        raise ValueError('试卷正文与文字记录不一致。')
+    shape = image('body.png')
+    image('preview.jpg')
+    teacher = page.get('teacher')
+    if teacher:
+        with (root/'teacher.pdf').open('rb') as pdf:
+            if not pdf.read(1024).lstrip().startswith(b'%PDF-'):
+                raise ValueError('原卷 PDF 无效。')
+        image('pdf.png')
+        if (image('aligned.png')!=shape or
+                teacher.get('alignedSha',hashes['aligned.png'])!=hashes['aligned.png']):
+            raise ValueError('原卷对齐记录不一致。')
+    if stage == 'ready':
+        ready_summary(page,root)
+        prediction = root/'deepseek/prediction.json'
+        if prediction.exists():
+            result = json.loads(prediction.read_bytes())
+            if result['run']['sha256']!=body or not isinstance(result['questions'],list):
+                raise ValueError('本机识别结果不一致。')
+    return checked

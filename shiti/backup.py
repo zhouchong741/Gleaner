@@ -16,6 +16,7 @@ import time
 
 from backup_repo import Repository
 import paper_history
+import page_health
 
 DELAY = 300
 RESTORE_ROOT = Path.home()/'Library/Application Support/拾题备份/恢复'
@@ -59,7 +60,7 @@ def _entries(folder):
         yield item, info
 
 
-def fingerprint(folder, *, allow_new=False):
+def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified=None):
     """Identify on-disk changes, including those left after an interrupted process."""
     if (folder.is_symlink() or not folder.is_dir() or os.path.lexists(folder/'.pending-delete.json')
             or not (folder/'papers').is_dir()):
@@ -84,10 +85,13 @@ def fingerprint(folder, *, allow_new=False):
                 digest.update(repr((str(child.relative_to(folder)), meta.st_size,
                                     meta.st_mtime_ns, meta.st_ctime_ns)).encode())
     deleted = {}
+    data = {}
     if archive.exists():
         state = _read(archive)
         data = state.get('data')
         if type(state.get('rev')) is not int or not isinstance(data, dict) or not isinstance(data.get('pages', {}), dict):
+            raise RuntimeError(INVALID)
+        if any(not isinstance(data.get(k,{}),dict) for k in ('notes','corrections')):
             raise RuntimeError(INVALID)
         try:
             paper_history.hidden_ids(state)
@@ -99,16 +103,38 @@ def fingerprint(folder, *, allow_new=False):
         for key in data.get('pages', {}).keys() | deleted.keys():
             if not re.fullmatch('[0-9a-f]{20}', key) or not (folder/'papers'/key/'page.json').is_file():
                 raise RuntimeError(INVALID)
-    for page in (folder/'papers').glob('*/page.json'):
+    checked = {}
+    for root in (folder/'papers').iterdir():
+        if not root.is_dir():
+            continue
+        page = root/'page.json'
         meta = _read(page)
         if not re.fullmatch('[0-9a-f]{20}', page.parent.name) or meta.get('id') != page.parent.name:
             raise RuntimeError(INVALID)
         if meta['id'] in deleted and deleted[meta['id']] != meta.get('group'):
             raise RuntimeError(INVALID)
+        if meta.get('stage') not in ('new','local','prepared','ready'):
+            raise RuntimeError(INVALID)
+        if meta['stage'] != 'new' and not (root/'original.png').is_file():
+            raise RuntimeError(INVALID)
         if meta.get('stage') == 'ready':
             for leaf in ('body.png', 'preview.jpg', 'deepseek/AI实卷校对.html', 'deepseek/review.json'):
                 if not (page.parent/leaf).is_file():
                     raise RuntimeError(INVALID)
+        if verify:
+            try:
+                entry = data.get('pages',{}).get(meta['id'])
+                if entry is not None and not entry.get('preparing') and not page_health.valid_selections(entry):
+                    raise ValueError
+                info = page_health.verify_page(root,(previous or {}).get(meta['id']))
+                if info:
+                    checked[meta['id']] = info
+            except page_health.BROKEN as exc:
+                raise RuntimeError(INVALID) from exc
+    if verify and previous and not previous.keys()<=checked.keys():
+        raise RuntimeError(INVALID)
+    if verified is not None:
+        verified.update(checked)
     return digest.hexdigest()
 
 
@@ -121,8 +147,8 @@ def prepare(folder, stage, original):
     for name in ('papers', '废纸篓'):
         if (folder/name).is_dir():
             shutil.copytree(folder/name, stage/name, symlinks=True)
-    fingerprint(stage)
-    if fingerprint(folder, allow_new=True) != original:
+    fingerprint(stage, verify=False)
+    if fingerprint(folder, allow_new=True, verify=False) != original:
         raise RuntimeError('复制期间资料发生变化，请重新备份。')
 
 
@@ -138,15 +164,21 @@ def transfer(state, ticket, repo):
             result = _read(state/'result.json')
             result.update(ticket=ticket, error='', warning='')
             try:
-                fingerprint(stage)
+                # Content checks run in this independent process, before *any*
+                # network operation. Reuse only byte-identical validated pages.
+                verified = {}
+                before = fingerprint(stage,previous=result.get('verified'),verified=verified)
                 snapshot = repo.backup(stage)
-                result.update(signature=task['signature'], last=snapshot)
+                if before != fingerprint(stage,verify=False):
+                    raise RuntimeError(INVALID)
+                result.update(signature=task['signature'], last=snapshot, verified=verified)
                 try:
                     repo.retain(snapshot['id'])
                 except Exception:
                     result['warning'] = '备份已完成，旧备份清理未确认。可点「立即备份」重试。'
-            except Exception:
-                result['error'] = '备份未完成，请检查网络、远端空间和本机备份配置。'
+            except Exception as exc:
+                result['error'] = (INVALID+' 未清理原备份。' if str(exc)==INVALID else
+                                   '备份未完成，请检查网络、远端空间和本机备份配置。')
             result['finished'] = time.time()
             _write(state/'result.json', result)
     finally:
@@ -211,7 +243,7 @@ class Backups:
         self.message = result.get('warning', '')
         self.ticket = result.get('ticket')
         try:
-            self.signature = fingerprint(folder, allow_new=not strict)
+            self.signature = fingerprint(folder, allow_new=not strict, verify=False)
         except (OSError, RuntimeError):
             self.signature = None
             self.error = INVALID
@@ -266,7 +298,7 @@ class Backups:
             self.last = result.get('last')
             self.error = result.get('error', '')
             self.message = result.get('warning') or ('' if self.error else '备份已完成')
-            if result.get('signature') == self.signature and self.signature:
+            if not self.error and result.get('signature') == self.signature and self.signature:
                 self.dirty = False
             self.snapshots = None
         self.ticket, self.phase = ticket, 'idle'
@@ -283,7 +315,7 @@ class Backups:
                     restored=self.restored)
 
     def upload(self, manual=False):
-        signature = fingerprint(self.folder, allow_new=not self.strict)
+        signature = fingerprint(self.folder, allow_new=not self.strict, verify=False)
         self.signature = signature
         if not manual:
             if self.phase == 'backup' and _read(self.state/'pending.json').get('signature') == signature:
