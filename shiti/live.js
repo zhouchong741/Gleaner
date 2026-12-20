@@ -80,14 +80,18 @@ function initialPage(p){
  const draft=p.questions.filter(q=>q.status!=='none').map(({id,x,y,w,h,status},i)=>({id,x,y,w,h,key:i+1,kind:status==='cross'?'ai':'uncertain',ok:false}))
  return {boxes:[],draft,teacher:null}
 }
+async function reloadLibrary(){
+ const known=Object.fromEntries(catalog.map(p=>[p.id,p.pageVersion]))
+ loadLibrary(await request('library',{known}))
+}
 function loadLibrary(payload){
- catalog=payload.library
+ const old=new Map(catalog.map(p=>[p.id,p]))
+ const prior=data
+ catalog=payload.library.map(p=>p.unchanged?old.get(p.id):p)
  pageIssues=payload.issues||[]
  deletedPapers=payload.deleted||[]
  rev=payload.rev
  data={name:'同学',space:0,answers:false,showNumber:false,days:2,notes:{},corrections:{},pages:{},...payload.data}
- // Old archives always stored the previous default (60), even when untouched.
- // A deliberate setting in this version must survive subsequent library reloads.
  if(!data.spaceChosen&&data.space===60)data.space=0
  for(const p of ready()){
   if(!state(p)||state(p).preparing)data.pages[p.id]={...initialPage(p),teacher:state(p)?.teacher||null,aiVersion:state(p)?.aiVersion}
@@ -96,22 +100,59 @@ function loadLibrary(payload){
  }
  Object.defineProperty(data,'boxes',{get(){return ready().flatMap(p=>state(p).boxes.map(b=>({...b,pid:p.id,localKey:b.key,key:p.id+'.'+b.key})))}})
  current=findPage(current?.id)||ready().find(p=>state(p).draft)||catalog[0]||null
- mountArt()
-}
-function mountArt(){
- const mk=(id,href,h)=>`<g id="${id}"><image width="900" height="${h}" href="${href}"/></g>`
- $('#defs').innerHTML=`<defs id="art">${ready().map(p=>p.blank.replace('id="blankSheet"',`id="blankSheet${p.id}"`)+
-  mk('markedSheet'+p.id,fileURL(p,'preview.jpg'),p.height)+
-  (p.teacher?mk('teacherSheet'+p.id,fileURL(p,'aligned.png'),p.height):'')).join('')}</defs>`
- for(const p of ready()){
-  const blank=$('#blankSheet'+p.id)
-  p.original=blank.cloneNode(true)
-  const clean=blank.cloneNode(true)
-  clean.id='unnumbered'+p.id
-  clean.querySelectorAll('.origNum').forEach(e=>e.remove())
-  $('#art').append(clean)
+ if(!$('#art'))$('#defs').innerHTML='<defs id="art"></defs>'
+ const keep=new Set(catalog)
+ for(const p of old.values()){
+  if(keep.has(p))continue
+  for(const prefix of ['markedSheet','teacherSheet','blankSheet','unnumbered'])document.getElementById(prefix+p.id)?.remove()
+  printMatches.delete(p.id)
  }
- applyCorrections(document)
+ if(prior&&JSON.stringify(prior.corrections)!==JSON.stringify(data.corrections))applyCorrections(document)
+}
+
+// Do not add hundreds of <image> elements to hidden defs. WebKit can fetch
+// them even when no visible thumbnail or printed page references the layer.
+function mountImage(p,teacher){
+ const id=(teacher?'teacherSheet':'markedSheet')+p.id
+ if(document.getElementById(id))return
+ const file=teacher?'aligned.png':'preview.jpg'
+ $('#art').insertAdjacentHTML('beforeend',`<g id="${id}"><image width="900" height="${p.height}" href="${fileURL(p,file)}"/></g>`)
+}
+function mountBlank(p,html){
+ const art=$('#art')
+ art.insertAdjacentHTML('beforeend',html.replace('id="blankSheet"',`id="blankSheet${p.id}"`))
+ const blank=document.getElementById('blankSheet'+p.id)
+ p.original=blank.cloneNode(true)
+ const clean=blank.cloneNode(false)
+ clean.id='unnumbered'+p.id
+ art.append(clean)
+ applyPageText(document,p)
+}
+const layerRequests=new WeakMap()
+function prepareLayers(pages){
+ const pending=new Set(),needed=[]
+ for(const p of new Set(pages)){
+  if(!p?.questions||p.original)continue
+  if(layerRequests.has(p))pending.add(layerRequests.get(p))
+  else needed.push(p)
+ }
+ // A single action can select many pages. Limit each reply and load batches
+ // in order. If the catalog changes in flight, discard obsolete drawings.
+ let previous=Promise.resolve()
+ for(let i=0;i<needed.length;i+=16){
+  const batch=needed.slice(i,i+16)
+  const job=previous.then(async()=>{
+   const layers=await request('layers',{pages:batch.map(({id,pageVersion})=>({id,pageVersion}))})
+   for(const p of batch){
+    if(findPage(p.id)!==p)throw Error('试卷已更新，请重新打开。')
+    mountBlank(p,layers[p.id])
+   }
+  }).finally(()=>{for(const p of batch)layerRequests.delete(p)})
+  for(const p of batch)layerRequests.set(p,job)
+  pending.add(job)
+  previous=job
+ }
+ return pending.size?Promise.all(pending):null
 }
 function defaults(id){
  const q=findQ(id)
@@ -130,6 +171,10 @@ function crop(b,clean=false,hide=false,target=null){
  const id='clip'+ ++uid
  const shape=b.poly?`<polygon points="${b.poly.map(([u,v])=>[b.x+b.w*u,b.y+b.h*v].join(',')).join(' ')}"/>`:`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}"/>`
  const layer=target||(clean&&b.printLayer)||(!clean?'markedSheet':selectedTeacher(p)?'teacherSheet':hide?'unnumbered':'blankSheet')+p.id
+ if(layer==='markedSheet'+p.id||layer==='teacherSheet'+p.id)mountImage(p,layer.startsWith('teacher'))
+ else if(!p.original&&(layer==='blankSheet'+p.id||layer==='unnumbered'+p.id)){
+  prepareLayers([p])?.catch(e=>{if(findPage(p.id)===p)toast(e.message)})
+ }
  return `<svg aria-hidden="true" class="sheet-img" viewBox="${[b.x,b.y,b.w,b.h].join(' ')}"><defs><clipPath id="${id}">${shape}</clipPath></defs><use href="#${layer}" clip-path="url(#${id})"/></svg>`
 }
 function entire(p,clean=false){return crop({pid:p.id,x:0,y:0,w:900,h:p.height},clean)}
@@ -167,7 +212,7 @@ function openEditor(id,first=false){
 }
 async function mountEditor(frame,id){
  let r
- try{[r]=await Promise.all([request('editor/'+id),prepareTypography(current)])}
+ try{[r]=await Promise.all([request('editor/'+id),prepareLayers([current]),prepareTypography(current)])}
  catch(error){if(frame.isConnected&&current?.id===id)throw error;return}
  if(!frame.isConnected||current?.id!==id)return
  frame.srcdoc=r.html
@@ -339,7 +384,7 @@ async function changePaperVisibility(action,key){
    if(e.status!==409)throw e
    conflict=e
   }
-  loadLibrary(await request('library'))
+  await reloadLibrary()
   refreshPaperViews()
   const restored=restore&&!conflict&&catalog.find(p=>p.group===group)
   if(restored)expandedExams.add(group)
@@ -764,7 +809,7 @@ async function perform(kind,params={},file=null,resume=null){
   const {job}=resume||await request(kind,params,file)
   const result=await watchJob(kind,job,params.group||resume?.group)
   if(scanning)recordScannerResult(scanning,true,'已通过 '+connectionName(scanning)+' 完成扫描')
-  loadLibrary(await request('library'))
+  await reloadLibrary()
   current=findPage(result.id)
   if(!current)throw Error('试卷尚未保存，请检查磁盘。')
   if(kind==='recognizeGroup'){
@@ -795,7 +840,7 @@ async function perform(kind,params={},file=null,resume=null){
    updateScanners()
   }
   if(kind==='recognizeGroup'&&!error.checkProgress){
-   loadLibrary(await request('library'))
+   await reloadLibrary()
    const pages=catalog.filter(p=>p.group===(params.group||resume?.group)).sort((a,b)=>a.part-b.part)
    openExam(examPending(pages)[0]||pages[0],{batch:true})
   }

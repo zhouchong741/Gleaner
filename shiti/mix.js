@@ -36,6 +36,8 @@ function cachePrintMatches(result){
 // model. An old response must not override a new crop or a new PDF.
 function prepareSources(pages){
  const jobs=new Set(),groups=new Map()
+ const layers=prepareLayers(pages)
+ if(layers)jobs.add(layers)
  for(const p of new Set(pages)){
   const pending=prepareTypography(p)
   if(pending)jobs.add(pending)
@@ -176,14 +178,19 @@ function openMixedPreview(p,boxes,{tools,actions,notice='',details='',single=fal
  livePreviews.set(el,context)
  // A saved match can open this dialog before any exercise has been previewed.
  const pending=[...new Set(context.rows.map(r=>r.p))].map(prepareTypography).filter(Boolean)
+ const layers=prepareLayers(context.rows.map(r=>r.p))
+ if(layers)pending.push(layers)
  context.loading=pending.length>0
- drawMixed(el)
+ if(layers){
+  el.querySelector('.output-info').textContent='正在载入题面…'
+  for(const b of el.querySelectorAll('.modfoot .output-pdf,.modfoot .output-print'))b.disabled=true
+ }else drawMixed(el)
  if(context.loading){
   return Promise.all(pending).then(()=>{
    if(!el.isConnected)return
    context.loading=false
    drawMixed(el)
-  })
+  }).catch(e=>{if(el.isConnected)showError(e)})
  }
 }
 function drawMixed(el,index){

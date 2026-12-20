@@ -65,7 +65,7 @@ try{
  check(t.count>=2,'need a multipage original')
  request=async(op,params,file)=>{
   if(op==='pdf'&&allowSave&&!writes&&params.id===target.id&&params.number===other&&!file)writes++
-  else if(!['library','previewSources','previewOriginal'].includes(op)&&!op.startsWith('job/')){
+  else if(!['library','layers','previewSources','previewOriginal'].includes(op)&&!op.startsWith('job/')){
    blocked=true
    throw Error('unexpected request')
   }

@@ -117,7 +117,7 @@ async function inspect(test){
 try{
  check(catalog.length===5&&checked().length===11&&!dirty,'need the historical 11-question archive copy')
  request=(path,...args)=>{
-  if(path!=='library'&&path!=='previewSources'&&!catalog.some(p=>path==='typeset/'+p.id)){
+  if(path!=='library'&&path!=='layers'&&path!=='previewSources'&&!catalog.some(p=>path==='typeset/'+p.id)){
    blocked=true
    check(false,'unexpected request')
   }
@@ -128,7 +128,7 @@ try{
  // the local match finishes must neither drop the edit nor save it.
  const prior=current
  current=pageFor(checked().find(b=>b.id==='5'&&meta(b).topic==='七巧板图形'))
- editText('5')
+ await editText('5')
  const input=$('.fix-fields input')
  input.value+='试排123'
  input.dispatchEvent(new Event('input',{bubbles:true}))

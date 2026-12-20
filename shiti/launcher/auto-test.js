@@ -96,7 +96,7 @@ try{
  const before=JSON.stringify(st)
  check(mixNote(row(a)).includes('核对'),'unmatched item not flagged')
  check(sameRegion(row(b).original,items[1])&&!mixNote(row(b)),'missing exact match')
- openMixedPreview(p,draft(p).map(box=>({...box,pid:p.id})),{tools:'',actions:''})
+ await openMixedPreview(p,draft(p).map(box=>({...box,pid:p.id})),{tools:'',actions:''})
  check($$('.mixed-preview .mix-note').length===1,'unexpected warnings')
  for(const mode of ['ai','original']){
   $('.mixed-preview [data-mix-index="1"] [data-mode="'+mode+'"]').click()

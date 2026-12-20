@@ -7,6 +7,7 @@ import re
 from datetime import datetime
 import secrets
 import select
+import stat
 import subprocess
 import sys
 import tempfile
@@ -558,11 +559,59 @@ def summary(meta):
         if source.is_file() and not source.is_symlink():
             return dict(meta,teacher=dict(teacher,alignedSha=analyze.digest(source)))
     if meta['stage']!='ready':return meta
-    return page_health.ready_summary(meta,get_root(meta['id']))
+    return page_health.ready_summary(meta,get_root(meta['id']),compact=True)
 
-def library_pages(saved):
+def page_version(root):
+    # Atomic replacement, in-place edits and a library move all invalidate the
+    # cached page. No cache is stored in the user's papers or their backups.
+    import hashlib
+    versions=[]
+    for name in ('page.json','deepseek/AI实卷校对.html','deepseek/review.json',
+                 'deepseek/response.json','deepseek/match-failure.json'):
+        try:
+            info=(root/name).lstat()
+        except FileNotFoundError:
+            versions.append(None)
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('试卷文件异常。')
+        versions.append((info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns))
+    return hashlib.sha256(repr(versions).encode()).hexdigest()
+
+
+@lru_cache(maxsize=384)
+def indexed_page(root,version):
+    meta=page_health.metadata(root)
+    if meta['stage']=='ready':
+        page=page_health.ready_summary(meta,root,compact=True)
+    else:
+        page=summary(meta)
+    blank=page.pop('blank',None)
+    page['pageVersion']=version
+    json.dumps(page,allow_nan=False)
+    return page,blank
+
+
+def page_layers(items):
+    if not isinstance(items,list) or not 0<len(items)<=16:
+        raise ValueError('请重新选择要读取的页面。')
+    layers={}
+    for item in items:
+        root=get_root(item['id'])
+        version=page_version(root)
+        if item.get('pageVersion')!=version:
+            raise ValueError('试卷已更新，请重新打开。')
+        _,blank=indexed_page(root,version)
+        if blank is None:
+            raise ValueError('尚未生成校对题面。')
+        layers[root.name]=blank
+    return layers
+
+
+def library_pages(saved,known=None):
     """Keep every archive entry, even when one page cannot be displayed."""
     pages, issues = [], []
+    known = known or {}
     hidden = hidden_pages()
     ids = {p.name for p in LIB.iterdir() if re.fullmatch('[0-9a-f]{20}', p.name)}
     ids.update(key for key in saved if re.fullmatch('[0-9a-f]{20}', key))
@@ -572,17 +621,25 @@ def library_pages(saved):
             raise ValueError('试卷资料包含符号链接，请检查资料库。')
         meta = None
         try:
-            meta = page_health.metadata(root)
+            version = page_version(root)
+            unchanged = known.get(ident)==version
+            if unchanged:
+                meta = page_health.metadata(root)
+            else:
+                meta,_ = indexed_page(root,version)
             if meta['stage'] == 'new':
                 continue
             entry = saved.get(ident)
             if entry is not None and meta['stage']=='ready' and not entry.get('preparing'):
                 if not page_health.valid_selections(entry):
                     raise ValueError('选框记录异常。')
-            page = summary(meta)
-            json.dumps(page, allow_nan=False)
-            pages.append(page)
+            pages.append(dict(id=ident,unchanged=True,created=meta['created']) if unchanged else meta)
         except page_health.BROKEN:
+            if meta is None:
+                try:
+                    meta = page_health.metadata(root)
+                except page_health.BROKEN:
+                    pass
             title = f"{meta['title']} · 第 {meta['part']} 页" if meta else '试卷页 '+ident[:8]
             repair = bool(meta and meta['stage']=='ready' and any(
                 (root/'deepseek'/n).is_file() for n in ('prediction.json','response.json')))

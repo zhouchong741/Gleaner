@@ -20,10 +20,35 @@ def metadata(root):
     return page
 
 
-def ready_summary(meta, root):
+def compact_document(path):
+    """Read the HTML header and tail without decoding the embedded multi-MB JPEG.
+    Use the exact generator boundaries. Unknown/old templates take the full path.
+    Only the sanitized blank layer is exposed, never this synthetic document.
+    """
+    start = b'href="data:image/jpeg;base64,'
+    end = b'"/></g><g id="blankSheet"'
+    with path.open('rb') as stream:
+        head = stream.read(32768)
+        offset = head.find(b'<defs id="art"><g id="markedSheet"><image ')
+        first = head.find(start,offset) if offset>=0 else -1
+        if first>=0:
+            size = stream.seek(0,2)
+            window = 65536
+            while window<size:
+                stream.seek(-window,2)
+                tail = stream.read()
+                last = tail.find(end)
+                if last>=0 and size-window+last>first+len(start):
+                    return (head[:first+len(start)]+tail[last:]).decode('utf-8')
+                window *= 2
+        stream.seek(0)
+        return stream.read().decode('utf-8')
+
+
+def ready_summary(meta, root, *, compact=False):
     import editor_live
     source = root/'deepseek/AI实卷校对.html'
-    doc = source.read_text(encoding='utf-8')
+    doc = compact_document(source) if compact else source.read_text(encoding='utf-8')
     drawing, height = editor_live._drawing(doc, None)
     questions = editor_live._questions(doc, height)
     report = json.loads((source.parent/'review.json').read_bytes())

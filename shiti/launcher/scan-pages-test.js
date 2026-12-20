@@ -119,7 +119,7 @@ try{
  check(groups.length===2&&multi&&single&&catalog.every(p=>p.questions&&p.teacher)&&
    checked().length===11&&!dirty,'wrong QA fixture')
  request=(op,...args)=>{
-  if(!['library','previewSources'].includes(op)&&!catalog.some(p=>op==='editor/'+p.id)){
+  if(!['library','layers','previewSources'].includes(op)&&!catalog.some(p=>op==='editor/'+p.id||op==='typeset/'+p.id)){
    blocked=true
    throw Error('unexpected request')
   }

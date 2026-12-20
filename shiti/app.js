@@ -106,6 +106,19 @@ function go(id,arg=null,asBlank=false){
 function render(){
  nav();topbar()
  const el=$('#view');el.className=route
+ if(route==='quiz'){
+  const pending=prepareLayers(checked().map(pageFor))
+  if(pending){
+   el.innerHTML='<div class="content loading-sources" role="status">正在载入练习题面…</div>'
+   const placeholder=el.firstChild
+   pending.then(()=>{if(placeholder.isConnected)render()}).catch(e=>{
+    if(!placeholder.isConnected)return
+    placeholder.innerHTML=empty('题面未能载入','go:quiz','重试')
+    showError(e)
+   })
+   return
+  }
+ }
  if(route==='spark'){
   el.classList.toggle('multiple',examPages(current).length>1)
   el.innerHTML=examEditorBar(current)+'<iframe id="editor" title="实卷圈选与校对"></iframe>'
@@ -417,7 +430,7 @@ function action(act){
   case 'reveal':practiceCard(true);break
   case 'grade':grade(k==='yes');break
 
-  case 'editText':editText(k);break
+  case 'editText':return editText(k)
   case 'saveText':saveText();break
   case 'resetText':editText(editingId,true);break
   default:handleLive(a,k).catch(showError)
@@ -496,6 +509,12 @@ function fillSheet(sheet,id,lines){
 function editText(id,reset=false){
  const b=findQ(id)
  if(!b)return
+ if(!current.original){
+  const page=current,dialog=$('.dialog')
+  return prepareLayers([page]).then(()=>{
+   if(current===page&&dialog===$('.dialog'))editText(id,reset)
+  })
+ }
  editingId=id
  const shown=!reset&&data.corrections[current.id+':'+id]||defaults(id)
  const preview=correctedSheet(current)

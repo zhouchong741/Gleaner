@@ -229,6 +229,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Security-Policy',"default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self' about: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
+    def library_snapshot(self,known):
+        if not isinstance(known,dict):raise ValueError('试卷目录版本无效。')
+        with MUTEX, page_tx.LOCK:
+            if hasattr(self.server,'lease'):self.server.lease.check()
+            trash.recover(STATE)
+            state=archive()
+            pages,issues=eng.library_pages(state['data'].get('pages',{}),known)
+            return dict(rev=state['rev'],data=paper_history.visible_data(state),
+                        deleted=paper_history.summaries(state),library=pages,issues=issues,
+                        job=current if current and current['status']=='busy' else None)
+
     def handle_call(self):
         host='127.0.0.1:'+str(self.server.server_port)
         if self.headers.get('Host')!=host or self.headers.get('Origin') not in (None,'http://'+host):
@@ -247,16 +258,7 @@ class Handler(BaseHTTPRequestHandler):
                 with MUTEX:
                     status=backups.status() if backups else backup.unavailable()
                 return self.send(status)
-            if op=='library':
-                with MUTEX, page_tx.LOCK:
-                    if hasattr(self.server,'lease'):self.server.lease.check()
-                    trash.recover(STATE)
-                    state=archive()
-                    pages,issues=eng.library_pages(state['data'].get('pages',{}))
-                    snapshot=dict(rev=state['rev'],data=paper_history.visible_data(state),
-                                  deleted=paper_history.summaries(state),library=pages,issues=issues,
-                                  job=current if current and current['status']=='busy' else None)
-                return self.send(snapshot)
+            if op=='library':return self.send(self.library_snapshot({}))
             if op=='ping':return self.send({'ok':not getattr(self.server,'stopping',False)})
             if op=='job' and len(parts)==3:
                 with MUTEX:
@@ -300,6 +302,12 @@ class Handler(BaseHTTPRequestHandler):
             raw=None
         if op in ('inspectPDF','linkPDF','originalImages') and (not upload or not isinstance(params,dict)):
             raise ValueError('请选择原版 PDF 或图片。')
+        if op=='library':
+            return self.send(self.library_snapshot(params['known']))
+        if op=='layers':
+            with MUTEX, page_tx.LOCK:
+                layers=eng.page_layers(params['pages'])
+            return self.send(layers)
         if op in ('scanners','checkScanner'):
             if not isinstance(params,dict):raise ValueError('扫描仪参数无效。')
             target=eng._scanner_id(params.get('scanner')) if op=='checkScanner' else None

@@ -194,6 +194,19 @@ class LocalLibrary(unittest.TestCase):
         self.assertEqual(engine.read(second/'page.json')['subject'],'英语')
         self.assertEqual(engine.read(second/'page.json')['size'],'A3')
         engine.set_meta(second,stage='local')
+        pages=self.call('library')['library']
+        ids={p['id']:p['pageVersion'] for p in pages}
+        self.assertTrue(all('blank' not in p for p in pages))
+        layers={'pages':[dict(id=root.name,pageVersion=ids[root.name])]}
+        self.assertEqual(self.call('layers',layers)[root.name],
+                         engine.summary(engine.read(root/'page.json'))['blank'])
+        with patch.object(engine.page_health,'ready_summary',side_effect=AssertionError):
+            engine.set_meta(second,title='改名')
+            delta=self.call('library',dict(known=ids))['library']
+            self.assertEqual([p['id'] for p in delta if p.get('unchanged')],[root.name])
+            self.assertEqual([p['title'] for p in delta if not p.get('unchanged')],['改名'])
+        engine.set_meta(root,title='已修改')
+        self.call('layers',layers,expected=400)
         saved=dict(pages={root.name:dict(boxes=[dict(id='1',key=1)],draft=None)},
                    notes={root.name+'/1':dict(note='保留')},corrections={})
         self.call('save',dict(rev=0,data=saved))

@@ -32,7 +32,7 @@ try{
  await perform('linkPDF',{id:start[0].id,mappings},pdf)
  await until(loaded,'editor')
  const pages=examPages(current)
- check(pages.every(p=>p.teacher?.reliable&&$('#teacherSheet'+p.id)),'missing teacher layer')
+ check(pages.every(p=>p.teacher?.reliable&&!$('#teacherSheet'+p.id)),'bad registration or eager teacher fetch')
  const selected=pages.filter(p=>draft(p).length)
  const result={id:selected[0].id,pages:selected.map(p=>({
   id:p.id,version:p.teacher.version,part:p.part,model:'offline',usage:{},elapsed:0,
@@ -64,7 +64,7 @@ try{
  }
  const foot='.source-report .modfoot',more=foot+' .more-trigger'
  const apply=foot+' .more-list [data-do^="applySource:"]'
- showSourceReport(result)
+ await showSourceReport(result)
  await shot('output-report')
  hit(more)
  check($(more).getAttribute('aria-expanded')==='true'&&$(apply)?.getClientRects().length,'apply menu')
@@ -74,6 +74,7 @@ try{
  await exercise(foot,'Source')
  check(selected.every(p=>selectedTeacher(p)&&!state(p).teacher&&!state(p).originalRun),'printing should use originals without adopting matched crops')
  const layers=$$('.source-report .print-preview .sheet-page use').map(n=>n.getAttribute('href'))
+ check(result.pages.every(p=>$('#teacherSheet'+p.id+' image')?.getAttribute('href')===fileURL(findPage(p.id),'aligned.png')),'missing on-demand teacher layer')
  check(layers.join()===expected.map(b=>'#teacherSheet'+b.pid).join(),'original page order')
  const oldFrame=$('#editor')
  hit(more)
@@ -92,7 +93,7 @@ try{
  page.draft[0].x+=1
  check(fingerprint(examPlan(current).boxes)===fingerprint(expected.slice(1)),'stale original after edit')
  page.draft=null
- showSourceReport(result)
+ await showSourceReport(result)
  hit(more)
  check($(foot+' .more-list [data-do^="undoSource:"]')?.getClientRects().length,'undo menu')
  check(output.length===8,'extra output')

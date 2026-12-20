@@ -107,7 +107,7 @@ try{
  await perform('linkPDF',{id:start[0].id,mappings},pdf)
  await until(()=>$('#editor')?.contentDocument?.querySelector('#cards .card')&&editorWindow().setComparison,'editor')
  const pages=examPages(current)
- check(pages.every(p=>p.teacher?.reliable&&$('#teacherSheet'+p.id)),'teacher registration')
+ check(pages.every(p=>p.teacher?.reliable&&!$('#teacherSheet'+p.id)),'bad registration or eager teacher fetch')
  const selected=pages.filter(p=>draft(p).length)
  const result={id:selected[0].id,pages:selected.map(p=>({
   id:p.id,version:p.teacher.version,part:p.part,model:'offline',usage:{},elapsed:0,
@@ -119,6 +119,7 @@ try{
  const before=await archive()
  await showSourceReport(result)
  const original=await output('OOOOOO')
+ check(result.pages.every(p=>$('#teacherSheet'+p.id+' image')?.getAttribute('href')===fileURL(findPage(p.id),'aligned.png')),'missing on-demand teacher layer')
  check(original.map(c=>c.layer).join()===result.pages.flatMap(p=>p.items.map(q=>'#teacherSheet'+q.pid)).join(),'original order')
  hit(globalMode('ai'))
  const ai=await output('AAAAAA')

@@ -53,7 +53,7 @@ const verify=()=>{
 try{
  check(catalog.length===5&&checked().length===11&&!dirty,'need the 11-question QA copy')
  request=(path,...args)=>{
-  check(path==='previewSources'||path==='library'||catalog.some(p=>path==='typeset/'+p.id),'unexpected request')
+  check(path==='previewSources'||path==='library'||path==='layers'||catalog.some(p=>path==='typeset/'+p.id),'unexpected request')
   return read(path,...args)
  }
  // Intercept both actual buttons before native dispatch. Never forward a print.
