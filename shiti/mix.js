@@ -102,26 +102,39 @@ function mixName(rows){
  const n=mixCount(rows)
  return !n?'AI 整理':n===rows.length?'原卷原题':'混合打印'
 }
+// The alternate contributes dimensions and text metrics only. Its SVG layer,
+// polygon and page content must never be referenced by the print document.
+function quizMeasureItem(item){
+ const {pid,id,part,x,w,title,instruction,needsReview}=item
+ const {y,h}=item.printTrim||item
+ return {pid,id,part,x,y,w,h,title,instruction,needsReview}
+}
 function composePlan(rows,p,quizOptions=null){
+ const alternatives=quizOptions?.quizSheet?[]:null
  const boxes=rows.map(row=>{
-  if(row.mode==='original')return row.original
-  const item=aiPrintItem(row.p,asLocal(row.b),!!quizOptions?.showNumber)
-  row.warning=item.needsReview?(item.reviewNote||'请核对题面'):''
-  return item
+  const original=row.mode==='original'
+  if(original&&!alternatives)return row.original
+  const ai=aiPrintItem(row.p,asLocal(row.b),!!quizOptions?.showNumber)
+  if(alternatives)alternatives.push(row.original?quizMeasureItem(original?ai:row.original):null)
+  row.warning=ai.needsReview?(ai.reviewNote||'请核对题面'):''
+  return original?row.original:ai
  })
+ if(alternatives)return {boxes,options:{...quizOptions,alternatives}}
  if(quizOptions)return {boxes,options:{...quizOptions}}
  if(rows.length&&mixCount(rows)===rows.length)return originalPlan(p,boxes)
  return {boxes,options:{practice:true,title:p.subject+'错题重练 · '+(mixCount(rows)?'混合':'AI 整理')+' '+rows.length+' 题'}}
 }
 function outputPlan(plan,pdf){return shitiPreparePrint(plan.boxes,plan.options,pdf)}
-function mixSwitch(mode,available,index=null){
+function mixSwitch(mode,available,index=null,style=''){
  const all=index===null,scope=all?'整卷':'第 '+(index+1)+' 题'
- const option=(value,full,short)=>`<button type="button" data-mode="${value}" aria-label="${scope} · ${full}" aria-pressed="${mode===value}" ${value==='original'&&!available?'disabled':''}>${all?full:short}</button>`
+ const label=(full,short)=>style==='bulk'?'全部'+(short==='AI'?' AI':short):
+  style==='preview'&&short==='AI'?full:all?full:short
+ const option=(value,full,short)=>`<button type="button" data-mode="${value}" aria-label="${scope} · ${full}" aria-pressed="${mode===value}" ${value==='original'&&!available?'disabled':''}>${label(full,short)}</button>`
  return `<div class="mix-switch ${all?'mix-global':'mix-local'}" role="group" aria-label="${scope}题面来源">${option('original','原卷原题','原题')}${option('ai','AI 整理','AI')}</div>`
 }
-function globalSwitch(rows){
+function globalSwitch(rows,bulk=false){
  const n=mixCount(rows)
- return mixSwitch(n===0?'ai':n===rows.length?'original':'mixed',rows.some(r=>r.original))
+ return mixSwitch(n===0?'ai':n===rows.length?'original':'mixed',rows.some(r=>r.original),null,bulk?'bulk':'')
 }
 function mixInfo(rows){
  const n=mixCount(rows)
@@ -215,7 +228,7 @@ document.addEventListener('click',event=>{
   drawMixed(el,index)
   updateScopeLabels()
  }else if(button.closest('.quiz-layout')){
-  if(!button.closest('.loading-sources'))switchQuizSource(mode,index)
+  if(!button.closest('.loading-sources'))switchQuizSource(mode,index,!!button.closest('.quiz-inline'))
   return
  }else return
  const group=index===null?'.mix-global':'[data-mix-index="'+index+'"]'

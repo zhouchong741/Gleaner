@@ -35,9 +35,17 @@ try{
  const sidebar=query('.quiz-sidebar'),paper=query('.quiz-paper'),before=paper.scrollTop
  sidebar.scrollTop=sidebar.scrollHeight
  await wait(160)
+ const top=sidebar.scrollTop
+ hit('[data-do="quizSettings"]')
  const bounds=query(trigger('space')).getBoundingClientRect()
- check(bounds.top>=sidebar.getBoundingClientRect().top&&bounds.bottom<=sidebar.getBoundingClientRect().bottom&&paper.scrollTop===before,'quiz settings scroll')
+ const modal=query('.dialog').getBoundingClientRect()
+ check(bounds.top>=modal.top&&bounds.bottom<=modal.bottom&&paper.scrollTop===before&&sidebar.scrollTop===top,'quiz settings scroll')
+ hit(trigger('space'));choose('space',1)
+ hit('.dialog [data-do="close"]')
+ check(quiz.space===0&&data.space===0&&paper.scrollTop===before&&sidebar.scrollTop===top,'quiz settings cancel')
+ hit('[data-do="quizSettings"]')
  hit(trigger('space'));choose('space',2)
+ hit('[data-do="applyQuizSettings"]')
  check(quiz.space===120&&data.space===0,'quiz space')
  desktopCommand('book')
  hit(trigger('topic'))

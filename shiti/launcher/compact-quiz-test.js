@@ -11,6 +11,11 @@ const hit=sel=>{
  el.click()
 }
 const snapshot=async name=>{await wait(320);desktopSend('snapshot',{name});await wait(300)}
+const setting=selector=>{
+ hit('[data-do="quizSettings"]')
+ hit(selector)
+ hit('[data-do="applyQuizSettings"]')
+}
 const send=shitiPreparePrint,finish=shitiFinishPrint,read=request,revision=rev
 const pages=()=>$$('#preview .sheet-page')
 const figures=()=>$$('#preview .sheet-figure')
@@ -55,22 +60,60 @@ try{
  shitiPreparePrint=(boxes,options,pdf)=>{
   const t=document.createElement('template')
   t.innerHTML=printMarkup(boxes,options)
-  check(!t.content.querySelector('.quiz-marker,.is-current'),'printed selection')
+  check(!t.content.querySelector('.quiz-marker,.is-current,.quiz-inline,button'),'printed controls or selection')
   jobs.push({pdf,html:signature(t.content)})
  }
  desktopCommand('quiz')
  await until(()=>!$('.loading-sources')&&$('#print')&&!$('#print').disabled,'load originals')
+ hit('[data-do="quizSettings"]')
  check($('#space').value==='0'&&!$('#answers').checked&&!$('#showNumber').checked,'default settings')
+ hit('.dialog [data-do="close"]')
  const original=sources(),baseline=signature($('#preview')),pane=$('.quiz-paper')
  check(original.length===11&&original.every((s,i)=>s==='#teacherSheet'+get(quiz.keys[i]).pid),'original order')
  check(pages().length===2&&!$('#preview').textContent.includes('请完成下列题目'),'compact layout')
- const groups=$$('#preview [data-question]')
+ let groups=$$('#preview [data-question]')
  check(groups.length===11&&groups.every((g,i)=>Number(g.dataset.question)===i+1&&g.contains(figures()[i])),'question sequence')
  verify()
  await snapshot('compact-first')
+ // Compare both panes in CSS pixels, including a short, wide scan. At small
+ // scales the active switch moves to the toolbar, outside the sheet.
+ const workspace=$('#view.quiz>.content')
+ for(const width of [1160,1102,940,800,622,560]){
+  workspace.style.width=width+'px'
+  await wait(70)
+  for(const zoom of [70,100,160]){
+   setQuizZoom(zoom)
+   $$('.quiz-pick .quiz-locate')[1].click()
+   await wait(40)
+   const bar=$('.quiz-toolbar'),side=$('.quiz-sidebar'),dock=$('.quiz-inline')
+   const control=dock.querySelector('[data-mode="ai"]').getBoundingClientRect()
+   check(bar.scrollWidth<=bar.clientWidth+1&&side.scrollWidth<=side.clientWidth+1&&
+    control.height<30&&control.right<=bar.getBoundingClientRect().right+1,'quiz overflow '+width+'/'+zoom)
+   const frame=()=>[$('.quiz-marker'),$('.quiz-pick.is-current'),$('#preview [data-question="3"]')].flatMap(el=>{
+    if(el.hasAttribute('data-question')){
+     const m=el.getScreenCTM()
+     return [m.e,m.f,m.d*Number(el.dataset.frameHeight)]
+    }
+    const r=el.getBoundingClientRect()
+    return [r.x,r.y,r.height]
+   })
+   const before=frame()
+   for(const mode of ['ai','original']){
+    hit('.quiz-inline [data-mode="'+mode+'"]')
+    const after=frame()
+    check(before.every((x,i)=>Math.abs(x-after[i])<1.1),'unstable frame '+width+'/'+zoom)
+    check(pages().length===2&&quizRows[1].mode===mode,'source or page count')
+   }
+  }
+ }
+ workspace.style.removeProperty('width')
+ setQuizZoom(100)
+ await wait(90)
+ check(signature($('#preview'))===baseline,'responsive layout changed print')
  pane.scrollTop=pane.scrollHeight
  await snapshot('compact-last')
 
+ groups=$$('#preview [data-question]')
  const right=groups.findIndex((g,i)=>i>0&&g.parentNode===groups[i-1].parentNode&&g.getScreenCTM().e>groups[i-1].getScreenCTM().e)
  check(right>0,'no paired short questions')
  $$('.quiz-pick .quiz-locate')[right].click()
@@ -81,25 +124,27 @@ try{
  },'right question highlight')
  verify()
  await snapshot('compact-pair')
- const space=$('#space')
  let previous=baseline
  for(const value of ['60','120','0']){
+  hit('[data-do="quizSettings"]')
+  const space=$('#space')
   space.value=value
   space.dispatchEvent(new Event('change',{bubbles:true}))
+  hit('[data-do="applyQuizSettings"]')
   check(quiz.space===Number(value)&&signature($('#preview'))!==previous,'spacing '+value)
   previous=signature($('#preview'))
   verify()
  }
  check(previous===baseline,'spacing reset')
  const text=$('#preview').textContent
- hit('#showNumber')
+ setting('#showNumber')
  check(quiz.showNumber&&$('#preview').textContent!==text,'original numbers')
  verify()
- hit('#showNumber')
- hit('#answers')
+ setting('#showNumber')
+ setting('#answers')
  check(pages().length>2&&pages()[2].textContent.includes('参考答案'),'answer appendix')
  verify()
- hit('#answers')
+ setting('#answers')
  hit('#quizSources [data-mode="ai"]')
  const ai=sources()
  check(ai.every(s=>!s.startsWith('#teacherSheet')),'AI sources')
@@ -108,7 +153,6 @@ try{
  check(sources().every((s,i)=>s===(i?ai[i]:original[0])),'mixed order')
  verify()
  hit('#quizSources [data-mode="original"]')
- markQuizQuestion(null)
  check(signature($('#preview'))===baseline,'restore original')
 
  // The QA renderer writes each branch to a separate file before system panels.

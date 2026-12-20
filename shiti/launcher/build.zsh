@@ -39,7 +39,7 @@ cp "$root/index.html" "$pkg/"
 cp "$root/demo"/{bridge.py,design.css,hero.svg,picker.js,print.js,print.css,scrollbars.css,scrollbars.js} "$pkg/demo/"
 cp "$root/ai"/{analyze,cloud,deepseek,editor,ink,layout,operators,prepare,rebuild}.py "$pkg/ai/"
 cp "$root/shiti"/{backup,backup_repo,batch,bands,editor_live,engine,marks,pairing,paper_history,recognize,registration,server,source_ai,teacher,teacher_batch,trash}.py "$pkg/shiti/"
-cp "$root/shiti"/{app.js,backup.js,exam.js,live.js,sources.js,compare.js,desktop.js,print-native.js,original-print.js,source-review.js,practice.js,mix.js,quiz-view.js,ai-print.js,more.js,live.css,exam.css,sources.css,compare.css,practice.css,mix.css,quiz-view.css,more.css,shell.html} "$pkg/shiti/"
+cp "$root/shiti"/{app.js,backup.js,exam.js,live.js,sources.js,compare.js,desktop.js,print-native.js,original-print.js,source-review.js,practice.js,mix.js,quiz-list.js,quiz-view.js,ai-print.js,more.js,live.css,exam.css,sources.css,compare.css,practice.css,mix.css,quiz-view.css,quiz-list.css,more.css,shell.html} "$pkg/shiti/"
 clang -O2 -fobjc-arc -mmacosx-version-min=14.0 -framework Foundation -framework ImageCaptureCore \
    "$root/shiti/capture.m" -o "$pkg/bin/capture"
 swiftc -O -target "$(uname -m)-apple-macosx14.0" "$root/ai/vision.swift" -o "$pkg/bin/vision"
