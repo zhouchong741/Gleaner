@@ -216,15 +216,20 @@ class LocalLibrary(unittest.TestCase):
         self.assertTrue(state['issues'][0]['repair'])
         self.assertEqual(state['data'],saved)
         with patch.object(recognize.deepseek,'predict') as cloud:
-            for leaf in ('prediction.json','response.json'):
+            for fallback in (False,True):
+                if fallback:
+                    (root/'deepseek/prediction.json').write_bytes(b'{')
                 job=self.wait_job(self.call('repairPage',dict(id=root.name)))
                 self.assertEqual(job['status'],'done',job)
                 state=self.call('library')
                 self.assertFalse(state['issues'])
                 self.assertEqual(state['data'],saved)
                 self.assertEqual(len(state['library']),2)
-                (root/'deepseek'/leaf).unlink()
+                self.assertEqual(engine.read(root/'deepseek/prediction.json')['run']['sha256'],sha)
                 (root/'deepseek/AI实卷校对.html').unlink()
+            self.assertIn(b'{',[f.read_bytes() for f in (self.home/'废纸篓').glob('*/prediction.json')])
+            for leaf in ('prediction.json','response.json'):
+                (root/'deepseek'/leaf).unlink()
             self.assertEqual(self.wait_job(self.call('repairPage',dict(id=root.name)))['status'],'error')
             cloud.assert_not_called()
         self.assertIn(b'{',[f.read_bytes() for f in (self.home/'废纸篓').glob('*/review.json')])

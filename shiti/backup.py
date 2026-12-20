@@ -24,6 +24,7 @@ STATE_ROOT = Path.home()/'.local/share/gleaner/libraries'
 PRIMARY = Path.home()/'.config/gleaner/primary-library'
 PREFIX = 'gleaner-snapshot-'
 INVALID = '资料库不完整或含链接，请检查资料后重试。'
+ROLLBACK = '校对记录比上次备份少或版本已回退，请核对资料库。'
 
 
 def _read(file):
@@ -89,7 +90,8 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
     if archive.exists():
         state = _read(archive)
         data = state.get('data')
-        if type(state.get('rev')) is not int or not isinstance(data, dict) or not isinstance(data.get('pages', {}), dict):
+        if (type(state.get('rev')) is not int or state['rev']<0 or not isinstance(data, dict)
+                or not isinstance(data.get('pages', {}), dict)):
             raise RuntimeError(INVALID)
         if any(not isinstance(data.get(k,{}),dict) for k in ('notes','corrections')):
             raise RuntimeError(INVALID)
@@ -124,7 +126,7 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
         if verify:
             try:
                 entry = data.get('pages',{}).get(meta['id'])
-                if entry is not None and not entry.get('preparing') and not page_health.valid_selections(entry):
+                if meta['id'] in data.get('pages',{}) and not page_health.valid_selections(entry):
                     raise ValueError
                 info = page_health.verify_page(root,(previous or {}).get(meta['id']))
                 if info:
@@ -168,16 +170,23 @@ def transfer(state, ticket, repo):
                 # network operation. Reuse only byte-identical validated pages.
                 verified = {}
                 before = fingerprint(stage,previous=result.get('verified'),verified=verified)
+                # The archive revision and saved records survive logical deletion.
+                # A missing archive can otherwise look like a valid empty library.
+                archive = _read(stage/'archive.json')
+                records = dict(rev=archive['rev'],**{
+                    k:len(archive['data'].get(k,{})) for k in ('pages','notes')})
+                if any(records[k]<n for k,n in result.get('records',{}).items()):
+                    raise RuntimeError(ROLLBACK)
                 snapshot = repo.backup(stage)
                 if before != fingerprint(stage,verify=False):
                     raise RuntimeError(INVALID)
-                result.update(signature=task['signature'], last=snapshot, verified=verified)
+                result.update(signature=task['signature'], last=snapshot, verified=verified, records=records)
                 try:
                     repo.retain(snapshot['id'])
                 except Exception:
                     result['warning'] = '备份已完成，旧备份清理未确认。可点「立即备份」重试。'
             except Exception as exc:
-                result['error'] = (INVALID+' 未清理原备份。' if str(exc)==INVALID else
+                result['error'] = (str(exc)+' 未清理原备份。' if str(exc) in (INVALID,ROLLBACK) else
                                    '备份未完成，请检查网络、远端空间和本机备份配置。')
             result['finished'] = time.time()
             _write(state/'result.json', result)

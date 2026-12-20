@@ -265,27 +265,33 @@ class Handler(BaseHTTPRequestHandler):
                     job=jobs.get(parts[2])
                     if job:job=job.copy()
                 if job:return self.send(job)
-            if op=='editor' and len(parts)==3:return self.send({'html':eng.editor_doc(parts[2])[0]})
+            if op=='editor' and len(parts)==3:
+                with page_tx.LOCK:
+                    html=eng.editor_doc(parts[2])[0]
+                return self.send({'html':html})
             if op=='typeset' and len(parts)==3:
                 import print_layout
                 ident=parts[2]
-                with MUTEX:
+                with MUTEX, page_tx.LOCK:
                     root=eng.get_root(ident)
                     meta=read(root/'page.json')
+                    version=eng.page_version(root)
                     if meta['stage']!='ready':raise ValueError('请先识别试卷。')
                     saved=archive().get('data',{}).get('pages',{}).get(ident,{})
                     boxes=saved.get('draft')
                     if boxes is None:boxes=saved.get('boxes',[])
                 result=print_layout.layout(root,meta,boxes)
-                with MUTEX:
-                    if read(eng.get_root(ident)/'page.json')!=meta:
+                with MUTEX, page_tx.LOCK:
+                    if eng.page_version(eng.get_root(ident))!=version:
                         raise Conflict('试卷已更新，请重新打开。')
                 return self.send(result)
             if op=='file' and len(parts)==4:
                 root=eng.get_root(parts[2])
                 name=parts[3]
                 if name in ('original.jpg','preview.jpg','body.png','pdf.png','aligned.png'):
-                    return self.send((root/name).read_bytes(),'image/png' if name.endswith('.png') else 'image/jpeg')
+                    with page_tx.LOCK:
+                        image=(root/name).read_bytes()
+                    return self.send(image,'image/png' if name.endswith('.png') else 'image/jpeg')
             return self.send({},status=404)
         if self.headers.get('X-Shiti')!='1':return self.send({},status=403)
         length=int(self.headers.get('Content-Length','-1'))

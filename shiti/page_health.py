@@ -1,5 +1,6 @@
 """Data-only validation. Also usable by the backup process without opening a library."""
 import json
+import math
 import re
 from html import unescape
 from xml.etree.ElementTree import ParseError
@@ -60,18 +61,47 @@ def ready_summary(meta, root, *, compact=False):
     for item in questions:
         q = rows[item['id']]
         item['instruction'] = unescape(item['instruction'])
-        item.update({k:q.get(k,'') for k in ['topic','answer','explain','mark','doubt']})
+        for field in ('topic','answer','explain','mark','doubt'):
+            value = q.get(field)
+            if value is not None and not isinstance(value,str):
+                raise ValueError('题目文字记录异常。')
+            item[field] = value or ''
+        if not isinstance(q['lines'],list):
+            raise ValueError('题面文字记录异常。')
         item['keywords'] = ' '.join(q['lines'])+' '+json.dumps(q.get('tables',[]),ensure_ascii=False)
     return dict(meta, height=height, questions=questions, blank=drawing[drawing.index('<g id="blankSheet"'):],
                 hasMatchFailure=(source.parent/'match-failure.json').is_file())
 
 
 def valid_selections(entry):
+    if not isinstance(entry,dict):
+        return False
+    if entry.get('preparing') and 'boxes' not in entry and entry.get('draft') is None:
+        return True
+    def number(v):
+        return type(v) in (int,float) and math.isfinite(v)
     for boxes in (entry.get('boxes'),entry.get('draft') if entry.get('draft') is not None else []):
-        if not isinstance(boxes,list) or any(not isinstance(b,dict) or type(b.get('key')) is not int for b in boxes):
+        if not isinstance(boxes,list):
             return False
-        if len({b['key'] for b in boxes})!=len(boxes):
-            return False
+        keys, identities = set(), set()
+        for b in boxes:
+            if (not isinstance(b,dict) or type(b.get('key')) is not int or
+                    not 0<b['key']<2**53 or b['key'] in keys or
+                    b.get('id') is not None and not isinstance(b['id'],str)):
+                return False
+            keys.add(b['key'])
+            if 'studyId' in b:
+                sid = b['studyId']
+                if not isinstance(sid,str) or not re.fullmatch('[0-9a-f]{32}',sid) or sid in identities:
+                    return False
+                identities.add(sid)
+            if any(k in b for k in ('x','y','w','h')):
+                if not all(number(b.get(k)) for k in ('x','y','w','h')) or min(b['w'],b['h'])<=0:
+                    return False
+            poly = b.get('poly')
+            if poly is not None and (not isinstance(poly,list) or len(poly)<3 or
+                    any(not isinstance(p,list) or len(p)!=2 or not all(map(number,p)) for p in poly)):
+                return False
     return True
 
 
@@ -91,7 +121,8 @@ def verify_page(root, previous):
                 hashes[file.relative_to(root).as_posix()] = hashlib.file_digest(stream,'sha256').hexdigest()
     # Replacing a scan creates a new page. Re-cropping and linking a PDF
     # must never replace the original or silently discard the raw acquisition.
-    originals = {k:v for k,v in hashes.items() if k=='original.png' or k.startswith('originals/')}
+    originals = {k:v for k,v in hashes.items() if k=='original.png' or
+                 k.startswith('originals/') and not k.endswith('/.DS_Store')}
     if 'original.png' not in originals or previous and previous['originals']!=originals:
         raise ValueError('扫描原件缺失或变化。')
     digest = hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()

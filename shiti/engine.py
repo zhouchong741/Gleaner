@@ -566,7 +566,8 @@ def page_version(root):
     # cached page. No cache is stored in the user's papers or their backups.
     import hashlib
     versions=[]
-    for name in ('page.json','deepseek/AI实卷校对.html','deepseek/review.json',
+    for name in ('page.json','aligned.png','preview.jpg','body.png','body-ocr.json',
+                 'deepseek/AI实卷校对.html','deepseek/review.json',
                  'deepseek/response.json','deepseek/match-failure.json'):
         try:
             info=(root/name).lstat()
@@ -630,9 +631,9 @@ def library_pages(saved,known=None):
             if meta['stage'] == 'new':
                 continue
             entry = saved.get(ident)
-            if entry is not None and meta['stage']=='ready' and not entry.get('preparing'):
-                if not page_health.valid_selections(entry):
-                    raise ValueError('选框记录异常。')
+            if ident in saved and meta['stage']=='ready' and not page_health.valid_selections(entry):
+                issues.append(dict(id=ident,title=f"{meta['title']} · 第 {meta['part']} 页",repair=False))
+                continue
             pages.append(dict(id=ident,unchanged=True,created=meta['created']) if unchanged else meta)
         except page_health.BROKEN:
             if meta is None:
@@ -664,6 +665,8 @@ def repair_page(ident, data):
     else:
         raise ValueError('本页识别资料可正常读取，无需重建。')
     st = data.get('pages',{}).get(ident,{})
+    if ident in data.get('pages',{}) and not page_health.valid_selections(st):
+        raise ValueError('请从独立备份核对选框记录。')
     needed = {b['id'] for field in ('boxes','draft') for b in st.get(field) or [] if b.get('id')}
     needed.update(k.split(':',1)[1] for k in data.get('corrections',{}) if k.startswith(ident+':'))
     with tempfile.TemporaryDirectory(dir=LIB.parent) as work:
@@ -694,10 +697,13 @@ def repair_page(ident, data):
             raise ValueError('请检查本机资料目录。')
         trash.mkdir(exist_ok=True,mode=0o700)
         prior = Path(tempfile.mkdtemp(prefix='重建前-'+ident+'-',dir=trash))
-        for name in page_health.RESULTS:
+        # A fallback to the raw response also repairs a corrupt prediction.
+        # Save the prior files together, and publish the replacement as one unit.
+        files = page_health.RESULTS + (('prediction.json',) if file.name=='response.json' else ())
+        for name in files:
             if (out/name).is_file():
                 shutil.copy2(out/name,prior/name)
-        teacher_batch._commit([(out,stage/'deepseek')],page_health.RESULTS)
+        teacher_batch._commit([(out,stage/'deepseek')],files)
     return dict(id=ident)
 
 

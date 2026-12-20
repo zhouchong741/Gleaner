@@ -360,6 +360,42 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(self.finish()['error'])
         self.repo.retain.assert_called_once()
 
+    def test_archive_rollback_or_empty_replacement_keeps_previous_snapshot(self):
+        self.service.action('backupNow', {})
+        self.finish()
+        self.repo.reset_mock()
+        path = self.data/'archive.json'
+        clean = json.loads(path.read_bytes())
+        for state in (dict(clean,rev=0),dict(rev=2,data={})):
+            path.write_text(json.dumps(state))
+            self.service.action('backupNow', {})
+            status = self.finish()
+            self.assertEqual(status['last'],SAVED)
+            self.assertTrue(status['dirty'] and status['error'])
+            self.repo.backup.assert_not_called()
+            self.repo.retain.assert_not_called()
+
+    def test_corrupt_selections_preserved_but_excluded_from_backup(self):
+        path = self.data/'archive.json'
+        state = json.loads(path.read_bytes())
+        entry = state['data']['pages'][PAGE]
+        box = dict(id='1', key=1, x=0, y=0, w=10, h=10)
+        for changes in (dict(id=3),dict(key=True),dict(studyId='bad'),dict(w=0),dict(poly=[0,1,2])):
+            with self.subTest(fields=list(changes)):
+                entry['boxes'] = [dict(box,**changes)]
+                path.write_text(json.dumps(state))
+                with self.assertRaises(RuntimeError):
+                    backup.fingerprint(self.data)
+                self.assertEqual(state,json.loads(path.read_bytes()))
+        entry['boxes'] = [box,dict(box,key=2)]
+        path.write_text(json.dumps(state))
+        backup.fingerprint(self.data)
+        for b in entry['boxes']:
+            b['studyId'] = 'a'*32
+        path.write_text(json.dumps(state))
+        with self.assertRaises(RuntimeError):
+            backup.fingerprint(self.data)
+
     def test_skip_only_unchanged_validated_pages(self):
         self.service.action('backupNow', {})
         self.finish()
