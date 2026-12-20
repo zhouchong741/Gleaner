@@ -31,6 +31,7 @@ const output=expected=>{
   const n=jobs.length
   if(pdf)hit('#pdfExport')
   else desktopCommand('print')
+  $('.print-check [data-do="continueOutput"]')?.click()
   const job=jobs[n]
   check(jobs.length===n+1&&job.pdf===pdf,'missing or duplicate job')
   check(job.items.join()===expected.join(),'printed both sources or wrong order')
@@ -47,6 +48,7 @@ const compareNative=async()=>{
   for(const button of ['#pdfExport','#print']){
    saved=false
    hit(button)
+   $('.print-check [data-do="continueOutput"]')?.click()
    await until(()=>!shitiPrintJob,'native output '+button,400)
    check(saved&&!$('.dialog'),'failed native output '+button)
   }
@@ -135,6 +137,23 @@ try{
  const revision=rev,order=[...quiz.keys],original=screen()
  check(original.length===8&&original.every((s,i)=>s.startsWith('#teacherSheet'+get(order[i]).pid+':')),'original order')
  check(pageNodes().length>1&&frames().length===32&&frames().every(Number.isFinite),'need multiple A4 pages and fixed frames')
+ // A nominal PNG with bad bytes must stop before the native job. The error
+ // should locate both the sheet and the question, without leaking a URL.
+ const originalFetch=window.fetch
+ try{
+  window.fetch=(url,...args)=>new URL(url,location.href).pathname.endsWith('/aligned.png')?
+    Promise.resolve(new Response('not a PNG',{headers:{'Content-Type':'image/png'}})):originalFetch(url,...args)
+  await sendPrint(quizPlan.boxes,quizPlan.options,true)
+  const error=$('.task-error .modbody')?.textContent||''
+  check(!shitiPrintJob&&!$('#prints').childElementCount&&error.includes('第 1 页 · 第 1 题')&&
+    error.includes('图片无法显示')&&!error.includes('http'),'broken image not located')
+  closeDialog()
+ }finally{window.fetch=originalFetch}
+ const pageCopy=pageNodes()[0].cloneNode(true),frame=pageCopy.querySelector('.sheet-figure')
+ frame.setAttribute('y','2000')
+ let blocked=false
+ try{checkFrame(frame)}catch(e){blocked=e.message.includes('超出纸张')}
+ check(blocked,'overflow was not blocked')
  const list=$('.quiz-sidebar'),paper=$('.quiz-paper')
  const sameTop=(node,y)=>near(node.scrollTop,y)
  const numbers=node=>(node.textContent.match(/\d+/g)||[]).map(Number)

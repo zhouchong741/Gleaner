@@ -34,12 +34,13 @@ function aiPrintLayer(sheet,svgs,parts){
  return layer.id
 }
 
+const emptyPrompt='题面缺少内容，请核对原卷。'
 function aiPrintWarning(q,box,svg){
  if(!svg)return '手动选区未匹配到独立题面，请检查是否有遗漏或空白。'
  const lines=Array.from(svg.querySelectorAll('text')).filter(t=>!t.closest('.origNum')).map(t=>t.textContent.trim())
  const text=[q.instruction,lines.join('')].join(' ')
- const figures=svg.querySelector('image,rect,path,circle,line,ellipse')
- if(!figures&&!lines.some(Boolean))return '题面缺少内容，请核对原卷。'
+ const figures=svg.querySelector('image,rect,path,circle,line,ellipse,polygon,polyline')
+ if(!figures&&!lines.some(Boolean))return emptyPrompt
  if(/配图|图形|插图|面额|图示|图表/.test(q.doubt||''))return '识别时未能确认图中信息，请核对原卷。'
  if(!figures){
   if(/看图|如图|图中|下图|图示|图上|圈出|圈一圈|连一连/.test(text))return '这道题可能需要配图，请核对原卷。'
@@ -52,23 +53,40 @@ function aiPrintWarning(q,box,svg){
  return ''
 }
 
+// An unmatched crop can legitimately contain a section heading. Only block
+// it when neither a question nor any line of introductory text can overlap.
+function manualHasContent(page,box,sheet){
+ const {x,y,w,h}=box
+ if(page.questions.some(q=>q.x<x+w&&q.x+q.w>x&&q.y<y+h&&q.y+q.h>y))return true
+ const scale=sheet.transform.baseVal
+ const factor=scale.numberOfItems?scale.getItem(0).matrix.d:1
+ return [...sheet.children].some(node=>{
+  if(node.localName==='svg')return false
+  if(node.localName!=='text')return true
+  const baseline=Number(node.getAttribute('y'))*factor
+  const size=Number(node.getAttribute('font-size'))*factor
+  return !size||baseline-size<y+h&&baseline+size>y
+ })
+}
 function aiPrintItem(page,box,showNumber=false){
  const index=page.questions?.findIndex(q=>q.id===box.id)??-1
  const question=page.questions?.[index]
  const parts=selectedParts(page,box)
  const sheet=document.getElementById((showNumber||parts.length?'blankSheet':'unnumbered')+page.id)
- if(!sheet)throw Error('AI 题面尚未加载，请重新打开试卷。')
+ const where=page.title+' 第 '+page.part+' 页'
+ if(!sheet)throw Error(where+'的 AI 题面尚未加载，请重新打开试卷。')
  // The page also has sibling text nodes for section instructions. Only
  // direct SVG children correspond to the ordered recognition results.
  const nodes=sheet.querySelectorAll(':scope > svg')
  const questions=parts.length?parts:question?[question]:[]
  const svgs=questions.map(q=>nodes[page.questions.indexOf(q)])
- if(svgs.some(svg=>!svg))throw Error('未找到对应的 AI 题面，请重新打开试卷。')
- const reviewNote=questions.length?questions.map((q,i)=>aiPrintWarning(q,parts.length?q:box,svgs[i])).find(Boolean):
-  aiPrintWarning(null,box,null)
+ if(svgs.some(svg=>!svg))throw Error(where+'未找到第 '+box.id+' 题的 AI 题面，请重新打开试卷。')
+ const notes=questions.map((q,i)=>aiPrintWarning(q,parts.length?q:box,svgs[i]))
+ const empty=notes.includes(emptyPrompt)||!questions.length&&!manualHasContent(page,box,sheet)
+ const reviewNote=empty?emptyPrompt:notes.length?notes.find(Boolean):aiPrintWarning(null,box,null)
  const item={...box,pid:page.id,part:page.part,
   title:question?.topic||question?.title||'手动选区',
-  instruction:questions[0]?.instruction||'',needsReview:!!reviewNote,reviewNote,
+  instruction:questions[0]?.instruction||'',needsReview:!!reviewNote,reviewNote,empty,
   printLayer:svgs.length?aiPrintLayer(sheet,svgs,parts):sheet.id}
  // A grouped selection keeps its own bounds, including the shared figure
  // and writing space. Never copy the full page or adjoining exercises.

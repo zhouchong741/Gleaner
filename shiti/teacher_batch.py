@@ -220,6 +220,7 @@ def attach(params, raw, progress):
         source = Path(work)/'teacher.pdf'
         source.write_bytes(raw)
         source.chmod(0o600)
+        pdf_sha=eng.analyze.digest(source)
         staged = []
         for i, (root, page, number, half, rotation) in enumerate(plan, 1):
             part = page['part']
@@ -235,7 +236,7 @@ def attach(params, raw, progress):
             except ValueError as e:
                 raise ValueError(f'第 {part} 页对齐失败。{e}') from None
             result.update(count=count, number=number, half=half, rotation=rotation, version=secrets.token_hex(6),
-                          alignedSha=eng.analyze.digest(stage/'aligned.png'))
+                          pdfSha=pdf_sha,alignedSha=eng.analyze.digest(stage/'aligned.png'))
             if params.get("kind") == "images":
                 result["kind"] = "images"
             updated = dict(page, teacher=result)

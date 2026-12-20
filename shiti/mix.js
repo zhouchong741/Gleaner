@@ -1,6 +1,13 @@
 // Printing is a separate, reversible choice. The original review, crop boxes
 // and confirmed-question list are never modified by the source switcher.
-const printChoices=new Map(), printMatches=new Map(), livePreviews=new WeakMap()
+const printMatches=new Map(), livePreviews=new WeakMap()
+// A quiz survives navigation. A preview lasts until its dialog closes.
+// Direct book and exam output never inherit either set of overrides.
+const quizOverrides=new WeakMap()
+function quizChoices(){
+ if(!quizOverrides.has(quiz))quizOverrides.set(quiz,new Map())
+ return quizOverrides.get(quiz)
+}
 const printKey=b=>b.localKey??b.key
 const asLocal=b=>({...b,key:printKey(b)})
 function printIdentity(p,b){
@@ -72,7 +79,7 @@ function prepareSources(pages){
  }
  return jobs.size?Promise.all(jobs):null
 }
-function printRow(b){
+function printRow(b,choices){
  const p=findPage(b.pid),local=asLocal(b),st=state(p)
  const id=printIdentity(p,b),info=meta(b)
  let original=null,note=''
@@ -97,11 +104,11 @@ function printRow(b){
     original.printTrim=originalPrintTrim(b,p.height,entry.bands)
   }
  }
- const mode=original?(printChoices.get(id)??(selectedTeacher(p)?'original':'ai')):'ai'
- return {id,p,b,original,mode,note,label:original?.title||info.topic||info.title||'自选题'}
+ const mode=original?(choices?.get(id)??(selectedTeacher(p)?'original':'ai')):'ai'
+ return {id,p,b,original,mode,choices,note,label:original?.title||info.topic||info.title||'自选题'}
 }
-function mixRows(boxes){
- return boxes.map(printRow)
+function mixRows(boxes,choices){
+ return boxes.map(b=>printRow(b,choices))
 }
 function mixCount(rows){return rows.filter(row=>row.mode==='original').length}
 function mixName(rows){
@@ -126,12 +133,11 @@ function composePlan(rows,p,quizOptions=null){
   row.warning=ai.needsReview?(ai.reviewNote||'请核对题面'):''
   return original?row.original:ai
  })
- if(alternatives)return {boxes,options:{...quizOptions,alternatives}}
- if(quizOptions)return {boxes,options:{...quizOptions}}
- if(rows.length&&mixCount(rows)===rows.length)return originalPlan(p,boxes)
- return {boxes,options:{practice:true,title:p.subject+'错题重练 · '+(mixCount(rows)?'混合':'AI 整理')+' '+rows.length+' 题'}}
+ const options=alternatives?{...quizOptions,alternatives}:quizOptions?{...quizOptions}:
+  rows.length&&mixCount(rows)===rows.length?originalPlan(p,boxes).options:
+  {practice:true,title:p.subject+'错题重练 · '+(mixCount(rows)?'混合':'AI 整理')+' '+rows.length+' 题'}
+ return {boxes,options,rows,rebuild:()=>composePlan(rows,p,quizOptions)}
 }
-function outputPlan(plan,pdf){return shitiPreparePrint(plan.boxes,plan.options,pdf)}
 function mixSwitch(mode,available,index=null,style=''){
  const all=index===null,scope=all?'整卷':'第 '+(index+1)+' 题'
  const label=(full,short)=>style==='bulk'?'全部'+(short==='AI'?' AI':short):
@@ -148,7 +154,7 @@ function mixInfo(rows){
  return n&&n!==rows.length?`混合打印 · 原题 ${n} 道 · AI ${rows.length-n} 道`:mixName(rows)+' · '+rows.length+' 道'
 }
 function mixNote(row){
- return reviewConfirmed(row)?'':reviewReason(row)
+ return printBlocker(row)||(reviewConfirmed(row)?'':reviewReason(row))
 }
 function mixSidebar(rows){
  const missing=rows.filter(r=>!r.original).length
@@ -169,7 +175,8 @@ function mixTools(rows){
 }
 function openMixedPreview(p,boxes,{tools,actions,notice='',details='',single=false}){
  const source=!!details
- const context={p,boxes,rows:mixRows(boxes),single,only:false,source}
+ const choices=new Map()
+ const context={p,boxes,choices,rows:mixRows(boxes,choices),single,only:false,source}
  modal(source?'原题匹配结果':single?'本页预览':'练习卷预览',
   `<section class="mix-work"><div class="mix-head"></div><div class="mix-body">
     <div class="mix-paper" tabindex="0" aria-label="练习卷预览">${notice}<div class="print-preview"></div></div>
@@ -235,7 +242,10 @@ function changeMix(rows,mode,index){
  for(const [i,row] of rows.entries()){
   if(index!=null&&index!==i)continue
   row.mode=mode==='original'&&row.original?'original':'ai'
-  if(row.original)printChoices.set(row.id,row.mode)
+  if(row.original&&row.choices){
+   if(row.mode===(selectedTeacher(row.p)?'original':'ai'))row.choices.delete(row.id)
+   else row.choices.set(row.id,row.mode)
+  }
  }
 }
 document.addEventListener('click',event=>{
@@ -261,7 +271,7 @@ document.addEventListener('change',event=>{
  if(!event.target.matches('.mix-only'))return
  const el=event.target.closest('.mixed-preview'),ctx=livePreviews.get(el)
  ctx.only=event.target.checked
- ctx.rows=mixRows(ctx.boxes.filter(b=>!ctx.only||b.ok))
+ ctx.rows=mixRows(ctx.boxes.filter(b=>!ctx.only||b.ok),ctx.choices)
  drawMixed(el)
 })
 
@@ -285,7 +295,7 @@ function refreshQuizSources(){
  })
 }
 function makeQuizPlan(){
- quizRows=mixRows(quiz.keys.map(get).filter(Boolean))
+ quizRows=mixRows(quiz.keys.map(get).filter(Boolean),quizChoices())
  quizPlan=composePlan(quizRows,null,{...quiz,quizSheet:true})
  return printMarkup(quizPlan.boxes,quizPlan.options)
 }

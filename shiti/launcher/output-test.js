@@ -56,6 +56,7 @@ try{
                           [true,()=>desktopCommand('pdf')],[false,()=>desktopCommand('print')]]){
    const n=output.length
    await send()
+   $('.print-check [data-do="continueOutput"]')?.click()
    const label=target+(pdf?' PDF':' print')
    await until(()=>output.length>n,label+' missing')
    const job=output[n]

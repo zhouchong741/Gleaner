@@ -1,8 +1,14 @@
 """Data-only validation. Also usable by the backup process without opening a library."""
+import hashlib
 import json
 import math
+from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
 from html import unescape
+from xml.etree import ElementTree as ET
 from xml.etree.ElementTree import ParseError
 
 BROKEN = (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
@@ -58,7 +64,11 @@ def ready_summary(meta, root, *, compact=False):
     if (not questions or len(rows) != len(report['questions']) or len(rows) != len(questions)
             or report.get('run',{}).get('sha256',meta.get('body')) != meta.get('body')):
         raise ValueError('校对内容与本页不一致。')
-    for item in questions:
+    blank=drawing[drawing.index('<g id="blankSheet"'):]
+    # Use the same direct SVG children as aiPrintItem. File timestamps and
+    # the title live outside the printable question and cannot invalidate it.
+    shapes=ET.fromstring(blank).findall('svg')
+    for index,item in enumerate(questions):
         q = rows[item['id']]
         item['instruction'] = unescape(item['instruction'])
         for field in ('topic','answer','explain','mark','doubt'):
@@ -69,7 +79,13 @@ def ready_summary(meta, root, *, compact=False):
         if not isinstance(q['lines'],list):
             raise ValueError('题面文字记录异常。')
         item['keywords'] = ' '.join(q['lines'])+' '+json.dumps(q.get('tables',[]),ensure_ascii=False)
-    return dict(meta, height=height, questions=questions, blank=drawing[drawing.index('<g id="blankSheet"'):],
+        content=[item['instruction'],item['doubt'],q['lines'],q.get('tables',[])]
+        stamp=hashlib.sha256(json.dumps(content,sort_keys=True).encode())
+        if index<len(shapes):
+            stamp.update(ET.tostring(shapes[index]))
+        item['reviewDigest']=stamp.hexdigest()
+    return dict(meta, height=height, questions=questions, blank=blank,
+                blankDigest=hashlib.sha256(blank.encode()).hexdigest(),
                 hasMatchFailure=(source.parent/'match-failure.json').is_file())
 
 
@@ -152,9 +168,44 @@ def valid_page_record(entry, height, ids, corrections):
     return (entry is None or valid_selections(entry,height,ids)) and ids.issuperset(corrections)
 
 
-def verify_page(root, previous):
+class OriginalError(RuntimeError):
+    def __init__(self,page):
+        title=str(page['title'])[:60]
+        super().__init__(f'无法校验《{title}》第 {page["part"]} 页的原卷。请在「试卷管理 → 更多操作 → 管理原卷」重新关联原卷。')
+
+
+def _render_pdf(path,numbers):
+    # Keep PDFium away from the GUI, service locks and backup credentials.
+    with path.open('rb') as stream,tempfile.TemporaryDirectory() as tmp:
+        if not stream.read(1024).lstrip().startswith(b'%PDF-'):
+            raise ValueError
+        stream.seek(0)
+        result=subprocess.run([sys.executable,'-I','-B',str(Path(__file__).resolve()),
+                               '--check-pdf',json.dumps(sorted(numbers))],
+                              stdin=stream,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                              env={'PATH':'/usr/bin:/bin','TMPDIR':tmp,'LANG':'en_US.UTF-8'},
+                              timeout=45,check=True)
+    return int(result.stdout)
+
+
+def check_originals(documents):
+    # A multi-page upload can have many links and a snapshot can break those
+    # links. Group by bytes, not path or inode. Check every mapping separately.
+    for entries in documents.values():
+        path,page=entries[0]
+        try:
+            numbers={p['teacher'].get('number',1) for _,p in entries}
+            total=_render_pdf(path,numbers)
+            for _,page in entries:
+                teacher=page['teacher']
+                if teacher.get('count',total)!=total or teacher.get('number',1)>total:
+                    raise ValueError
+        except (OSError,ValueError,subprocess.SubprocessError) as exc:
+            raise OriginalError(page) from exc
+
+
+def verify_page(root, previous, documents=None):
     """Check the private snapshot, never import engine or open the user's live home."""
-    import hashlib
     from PIL import Image
 
     page = metadata(root)
@@ -186,7 +237,7 @@ def verify_page(root, previous):
                      'questions' in previous and stage!='ready'):
         raise ValueError('试卷页序或识别状态异常。')
     digest = hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()
-    checked = dict(version=2, digest=digest, originals=originals, group=page['group'],part=page['part'])
+    checked = dict(version=3, digest=digest, originals=originals, group=page['group'],part=page['part'])
     if (previous and all(previous.get(k)==v for k,v in checked.items()) and
             (stage!='ready' or ('height' in previous and 'questions' in previous))):
         return previous
@@ -207,10 +258,23 @@ def verify_page(root, previous):
     shape = image('body.png')
     image('preview.jpg')
     teacher = page.get('teacher')
-    if teacher:
-        with (root/'teacher.pdf').open('rb') as pdf:
-            if not pdf.read(1024).lstrip().startswith(b'%PDF-'):
-                raise ValueError('原卷 PDF 无效。')
+    if teacher is not None:
+        path=root/'teacher.pdf'
+        sha=hashes.get('teacher.pdf')
+        number,count=teacher.get('number',1),teacher.get('count',1)
+        if (not sha or not 0<path.stat().st_size<=100*1024**2 or not teacher
+                or type(number) is not int or number<1 or type(count) is not int or count<1
+                or teacher.get('half','full') not in ('full','left','right')
+                or type(teacher.get('rotation',0)) is not int or teacher.get('rotation',0) not in (0,90,180,270)
+                or teacher.get('pdfSha',sha)!=sha
+                or previous and previous.get('pdfSha') and previous.get('teacherVersion')==teacher.get('version')
+                and previous['pdfSha']!=sha):
+            raise OriginalError(page)
+        checked.update(pdfSha=sha,teacherVersion=teacher.get('version'))
+        if documents is None:
+            check_originals({sha:[(path,page)]})
+        else:
+            documents.setdefault(sha,[]).append((path,page))
         image('pdf.png')
         if (image('aligned.png')!=shape or
                 teacher.get('alignedSha',hashes['aligned.png'])!=hashes['aligned.png']):
@@ -224,3 +288,22 @@ def verify_page(root, previous):
             if result['run']['sha256']!=body or not isinstance(result['questions'],list):
                 raise ValueError('本机识别结果不一致。')
     return checked
+
+
+if __name__=='__main__' and sys.argv[1:2]==['--check-pdf']:
+    import pypdfium2 as pdf
+    with pdf.PdfDocument(sys.stdin.buffer) as document:
+        for number in json.loads(sys.argv[2]):
+            if not 1<=number<=len(document):
+                continue  # Caller checks each mapping against the actual count.
+            page=document[number-1]
+            try:
+                w,h=page.get_size()
+                if not (1<w<30000 and 1<h<30000 and .08<w/h<12):
+                    sys.exit(1)
+                bitmap=page.render(scale=480/max(w,h),draw_annots=False,may_draw_forms=False,
+                                   limit_image_cache=True)
+                bitmap.close()
+            finally:
+                page.close()
+        print(len(document))

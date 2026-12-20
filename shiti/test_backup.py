@@ -1,5 +1,6 @@
 """Offline scheduler and recovery tests using real local snapshots and simulated uploads."""
 import json
+import shutil
 import hashlib
 from PIL import Image
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import backup
+import page_health
 
 
 PAGE = 'd' * 20
@@ -395,6 +397,69 @@ class BackupTests(unittest.TestCase):
         path.write_text(json.dumps(state))
         with self.assertRaises(RuntimeError):
             backup.fingerprint(self.data)
+
+    def attach_pdf(self):
+        root = self.data/'papers'/PAGE
+        picture = Image.new('RGB',(60,80),'red')
+        picture.save(root/'teacher.pdf',save_all=True,append_images=[Image.new('RGB',(60,80),'white')])
+        for name in ('aligned.png','pdf.png'):
+            picture.save(root/name)
+        path = root/'page.json'
+        meta = json.loads(path.read_bytes())
+        meta['teacher'] = dict(number=1,count=2,version='first')
+        path.write_text(json.dumps(meta))
+        return root
+
+    def test_pdf_legacy_cache_and_damaged_snapshot(self):
+        root = self.attach_pdf()
+        self.service.action('backupNow',{})
+        self.assertFalse(self.finish()['error'])
+        self.repo.reset_mock()
+        path = root/'teacher.pdf'
+        path.write_bytes(path.read_bytes()[:128])
+        with self.assertRaises(page_health.OriginalError):
+            backup.fingerprint(self.data)
+        self.service.action('backupNow',{})
+        status = self.finish()
+        self.assertIn('重新关联原卷',status['error'])
+        self.assertEqual(status['last'],SAVED)
+        self.repo.backup.assert_not_called()
+        self.repo.retain.assert_not_called()
+
+    def test_shared_pdf_renders_referenced_pages_once_and_checks_mappings(self):
+        root = self.attach_pdf()
+        other = self.data/'papers'/('b'*20)
+        shutil.copytree(root,other)
+        path = other/'page.json'
+        meta = dict(json.loads(path.read_bytes()),id=other.name,part=2)
+        meta['teacher']['number'] = 2
+        path.write_text(json.dumps(meta))
+        cache = {}
+        with patch.object(page_health,'_render_pdf',wraps=page_health._render_pdf) as render:
+            backup.fingerprint(self.data,verified=cache)
+            self.assertEqual(render.call_count,1)
+            self.assertEqual(render.call_args.args[1],{1,2})
+            backup.fingerprint(self.data,previous=cache)
+            self.assertEqual(render.call_count,1)
+        for changes in [dict(number=3),dict(count=1),dict(pdfSha='0'*64),
+                        dict(half='center'),dict(rotation=45),dict(rotation=False)]:
+            path.write_text(json.dumps(dict(meta,teacher=dict(meta['teacher'],**changes))))
+            with self.assertRaises(page_health.OriginalError):
+                backup.fingerprint(self.data,previous=cache)
+
+    def test_replaced_valid_pdf_requires_explicit_relink(self):
+        root = self.attach_pdf()
+        cache = {}
+        backup.fingerprint(self.data,verified=cache)
+        picture = Image.new('RGB',(60,80),'blue')
+        picture.save(root/'teacher.pdf',save_all=True,append_images=[picture])
+        with self.assertRaises(page_health.OriginalError):
+            backup.fingerprint(self.data,previous=cache)
+        path = root/'page.json'
+        meta = json.loads(path.read_bytes())
+        meta['teacher'].update(version='relinked',pdfSha=hashlib.sha256((root/'teacher.pdf').read_bytes()).hexdigest())
+        path.write_text(json.dumps(meta))
+        backup.fingerprint(self.data,previous=cache)
 
     def test_print_reviews_are_optional_and_checked_without_rewriting_selections(self):
         path = self.data/'archive.json'

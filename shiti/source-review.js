@@ -200,10 +200,6 @@ async function sourceDecision(action,id){
   save()
   await flush()
  }catch(e){data.pages=before;invalidateSelections();throw e}
- for(const page of result.pages){
-  const q=findPage(page.id)
-  for(const b of draft(q))printChoices.set(printIdentity(q,b),undo&&!selectedTeacher(q)?'ai':'original')
- }
  quiz=null
  const target=result.pages.some(q=>q.id===current?.id)?current:p
  openComparisonAfterUpdate(target)

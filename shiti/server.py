@@ -51,7 +51,7 @@ def webapp():
     def content(file):return file.read_text(encoding='utf-8')
     styles='\n'.join(content(f) for f in [demo/'design.css',demo/'scrollbars.css',demo/'print.css',HERE/'live.css',HERE/'exam.css',HERE/'sources.css',HERE/'practice.css',HERE/'mix.css',HERE/'quiz-view.css',HERE/'quiz-list.css',HERE/'more.css'])
     desktop=[f for f in (HERE/'print-native.js',HERE/'desktop.js') if f.is_file()]
-    scripts='\n;\n'.join(content(f) for f in [demo/'scrollbars.js',demo/'print.js',demo/'picker.js',*desktop,HERE/'study.js',HERE/'app.js',HERE/'exam.js',HERE/'sources.js',HERE/'original-print.js',HERE/'source-review.js',HERE/'practice.js',HERE/'ai-print.js',HERE/'typeset.js',HERE/'mix.js',HERE/'quiz-review.js',HERE/'quiz-list.js',HERE/'quiz-view.js',HERE/'more.js',HERE/'backup.js',HERE/'recovery.js',HERE/'live.js'])
+    scripts='\n;\n'.join(content(f) for f in [demo/'scrollbars.js',demo/'print.js',demo/'picker.js',*desktop,HERE/'study.js',HERE/'app.js',HERE/'exam.js',HERE/'sources.js',HERE/'original-print.js',HERE/'source-review.js',HERE/'practice.js',HERE/'ai-print.js',HERE/'typeset.js',HERE/'mix.js',HERE/'quiz-review.js',HERE/'print-check.js',HERE/'quiz-list.js',HERE/'quiz-view.js',HERE/'more.js',HERE/'backup.js',HERE/'recovery.js',HERE/'live.js'])
     return content(HERE/'shell.html').replace('@STYLE@',styles).replace('@ART@',content(demo/'hero.svg')).replace('@CODE@',scripts)
 
 def archive():

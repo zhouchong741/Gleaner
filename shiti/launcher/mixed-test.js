@@ -35,6 +35,7 @@ const output=async expected=>{
  ]){
   const n=jobs.length
   await send()
+  $('.print-check [data-do="continueOutput"]')?.click()
   await until(()=>jobs.length>n,'missing job '+expected)
   const job=jobs[n]
   check(jobs.length===n+1&&job.pdf===pdf,'wrong output type or duplicate job')
@@ -142,6 +143,20 @@ try{
  const box=draft(selected[1])[1]
  check(fallback[3].rect===[box.x,box.y,box.w,box.h].join(' '),'unmatched original must use manual box')
  check($(preview+'[data-mix-index="3"] .mix-note')?.textContent.includes('核对'),'manual crop needs review hint')
+ const panel=$('.mixed-preview'),n=jobs.length
+ hit(preview+'.modfoot .output-print')
+ check($('.print-check')&&jobs.length===n,'missing original warning')
+ hit('[data-review-index="3"]')
+ check($('#reviewChosen use').getAttribute('href')===fallback[3].layer,'wrong original in review')
+ hit('.quiz-review .modhead [data-do="close"]')
+ check($('.mixed-preview')===panel&&modes(visible())==='OOOOOO'&&jobs.length===n,'cancel lost preview')
+ hit(preview+'.modfoot .output-pdf')
+ hit('[data-review-index="3"]')
+ hit('.quiz-review [data-do="useOther"]')
+ if($('.quiz-review'))hit('.quiz-review [data-do="reviewBack"]')
+ hit('.print-check [data-do="continueOutput"]')
+ check($('.mixed-preview')===panel&&modes(visible())==='OOOAOO'&&jobs.length===n+1&&
+  modes(jobs[n].paper)==='OOOAOO'&&jobs[n].pdf,'failed to resume mixed output')
  await snap('mixed-fallback')
  hit(globalMode('ai'))
  await output('AAAAAA')

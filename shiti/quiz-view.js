@@ -3,13 +3,14 @@
 function builder(){
  const output=btn('quizSettings','卷面设置','settings')+outputButtons('pdfExport','print',true,true)+
    moreActions(btn('smart','优先待复习','spark')+btn('shuffle','打乱顺序','shuffle')+
-    btn('restoreQuizOrder','恢复初始顺序','reset'))
+    btn('restoreQuizOrder','恢复初始顺序','reset')+btn('resetQuizSources','恢复默认题面','file'))
  return `<div class="splitrow lead"><h2>生成练习卷</h2><div class="row">${output}</div></div>
  <div class="columns quiz-layout">
   ${quizListPanel()}
   <section class="panel preview-panel" aria-label="打印预览">
    <div class="quiz-bar quiz-toolbar">
     <h3>打印预览</h3><small id="count" role="status"></small><div class="mix-stat" role="status"></div>
+    <button class="pending-count" data-do="reviewPending" hidden></button>
     <div class="quiz-dock"></div>
     <div class="quiz-tools">
      <button id="quizSmaller" title="缩小" aria-label="缩小">−</button>
@@ -56,7 +57,12 @@ function paintQuizChoices(reorder){
  const stat=$('.quiz-toolbar .mix-stat')
  stat.innerHTML=`<span>原题 <b>${original}</b></span><span>AI 整理 <b>${n-original}</b></span>`
  stat.title=summary+' · '+mixInfo(quizRows)
+ const pending=quizRows.filter(mixNote).length,badge=$('.quiz-toolbar .pending-count')
+ badge.hidden=!pending||loading
+ badge.textContent='待核对 '+pending+' 题'
+ badge.title='逐题对照原卷和打印题面'
  $('#print').disabled=$('#pdfExport').disabled=!n||loading
+ $('[data-do="resetQuizSources"]').disabled=loading||!quizChoices().size
  for(const id of ['quizSmaller','quizLarger','quizFit'])$('#'+id).disabled=!n
 }
 

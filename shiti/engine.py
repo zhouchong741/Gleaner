@@ -596,12 +596,15 @@ def attach_pdf(ident,number=1,half='full',rect=None,upload=None,rotation=0,*,ver
             source.write_bytes(upload)
         if not source.is_file():
             raise ValueError('请先添加原卷。')
+        pdf_sha=analyze.digest(source)
+        if not upload and linked.get('pdfSha',pdf_sha)!=pdf_sha:
+            raise ValueError('原卷文件已变化，请重新关联原卷。')
         count=teacher.render(source,number,p/'pdf.png',half,rotation)
         result=teacher.align(root/'body.png',p/'pdf.png',p/'aligned.png',rect)
         if version is not None:
             check_teacher_version(read(root/'page.json'),version)
         result.update(count=count,number=number,half=half,rotation=rotation,version=secrets.token_hex(6),
-                      alignedSha=analyze.digest(p/'aligned.png'))
+                      pdfSha=pdf_sha,alignedSha=analyze.digest(p/'aligned.png'))
         if not upload and linked.get('kind')=='images':
             result['kind']='images'
         names=['pdf.png','aligned.png']+(['teacher.pdf'] if upload else [])

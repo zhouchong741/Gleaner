@@ -67,7 +67,7 @@ function sourceDescription(doc){
 function renderManager(doc){
  const {p,group,editing,choice}=doc,t=p.teacher
  const managing=group.some(q=>q.teacher)
- const replace=btn('choosePDF','更换原版','upload','',editing?'disabled':'')
+ const replace=btn('choosePDF','重新关联原卷','upload','',editing?'disabled':'title="选择原卷 PDF 或图片，重新核对页码和对齐位置"')
  const head=`<div class="source-doc"><h4>${esc(p.title)}</h4>${t?replace:tag('扫描件 '+group.length+' 页','purple')}</div>`
  const pager=managing?`<div class="source-pages"><strong>扫描页</strong>${pageSwitcher(p,group,'sourcePage')||'第 '+p.part+' 页'}<div class="grow"></div>
  ${t?'<div id="mappingStatus" role="status"></div>':tag(p.body?'未关联原卷':'待裁切','orange')}</div>`:''

@@ -91,7 +91,7 @@ function topbar(){
  ${btn('about','本机运行','local','mode')}${btn('help','','help','flat','title="使用帮助" aria-label="使用帮助"')}`
 }
 function go(id,arg=null,asBlank=false){
- closeDialog()
+ closeDialog(true)
  route=id;focus=arg;blank=asBlank
  if(route==='scan'&&!arg)newScan()
  if(route==='spark'&&!current?.questions){if(current)return resumePage(current);route='papers'}
@@ -351,13 +351,24 @@ function modal(title,body,actions='',cls=''){
  moreActions.close()
  $('#toast').classList.remove('on')
  if(!$('#layer').firstChild)modalBack=document.activeElement
+ // Keep the exact preview, including its temporary choices, behind preflight.
+ const shade=$('#layer').firstElementChild
+ const previous=shade?.previousPreview||((cls==='print-check'||cls==='quiz-review'||cls.includes('task-error'))&&shade?.querySelector('.mixed-preview')
+  ?{shade,focus:document.activeElement}:null)
  $('#layer').innerHTML=`<div class="shade"><section role="dialog" aria-modal="true" aria-labelledby="mod-title" class="dialog ${cls}"><div class="splitrow modhead"><h3 id="mod-title">${title}</h3>${btn('close','','close','flat','aria-label="关闭"')}</div>
  <div class="modbody">${body}</div>${actions?`<div class="modfoot">${actions}</div>`:''}</section></div>`
+ $('#layer').firstElementChild.previousPreview=previous
  pickers.mount($('#layer'))
  $('.modhead .btn').focus({preventScroll:true})
 }
-function closeDialog(){
+function closeDialog(all=false){
  pickers.close()
+ const previous=$('#layer').firstElementChild?.previousPreview
+ if(previous&&!all){
+  $('#layer').replaceChildren(previous.shade)
+  if(previous.focus?.isConnected)previous.focus.focus({preventScroll:true})
+  return
+ }
  resetPDFDialog()
  $('#layer').replaceChildren()
  if(modalBack?.isConnected)modalBack.focus({preventScroll:true})
@@ -375,7 +386,7 @@ function help(){
  ['trash','删除与恢复试卷','在「试卷管理」点「更多操作」中的「删除整卷」，核对卷名、页数和错题数后确认。扫描原件、附件、错题和关联记录都会保留，不会自动清理。需要找回时，点「历史已删除」，找到试卷并点「恢复整卷」。'],
  ['book','整理错题','点「完成校对」把本页清单收录到错题本，保存后留在校对页。需要看卷面时再点右上角的「预览」。在错题本中可以收藏、记错因、核对答案。'],
  ['date','让孩子重做','按复习计划看空白题，做完再看解析。选择是否掌握，系统会更新下次复习日期。'],
- ['quiz','打印练习卷','已关联 PDF 或图片的页面默认使用原卷原题，其他页使用 AI 整理。智能组卷中，点题干定位预览，点预览定位题卡。两侧都可以切换原题和 AI。打乱后点「更多操作 → 恢复初始顺序」可保留当前选题和题面。遇到提醒，点「核对题面」对照原图，核实后点「确认无误」，也可改用原题。点「已核对 → 重新提醒」可撤销确认。点击「卷面设置」调整标题和留白。最后点「导出 PDF」保存到本机，或点「直接打印」选择打印机。']
+ ['quiz','打印练习卷','已关联 PDF 或图片的页面默认使用原卷原题，其他页使用 AI 整理。智能组卷中，点题干定位预览，点预览定位题卡。两侧都可以切换原题和 AI。打乱后点「更多操作 → 恢复初始顺序」可保留当前选题和题面。点「恢复默认题面」可恢复校对时的选择。点「待核对」可逐题对照原图，核实后确认，也可改用原题。点「已核对 → 重新提醒」可撤销确认。点击「卷面设置」调整标题和留白。最后点「导出 PDF」保存到本机，或点「直接打印」选择打印机。']
  ].map(([ic,note,body])=>`<div class="row"><span class="tile purple">${icon(ic,20)}</span><div><h4>${note}</h4><p>${body}</p></div></div>`).join('')}</div>`,btn('go:settings','系统设置')+btn('correct','校对错题','pencil','primary'))
 }
 
@@ -420,7 +431,12 @@ function action(act){
   case 'quizSettings':return openQuizSettings()
   case 'applyQuizSettings':return applyQuizSettings()
   case 'restoreQuizOrder':return restoreQuizOrder()
+  case 'resetQuizSources':
+   quizChoices().clear()
+   refreshQuiz()
+   return toast('已恢复校对时的默认题面，选题和顺序保持不变')
   case 'reviewQuiz':return reviewQuiz(Number(k))
+  case 'reviewPending':return startReview(quizPlan)
   case 'toggleAll':
    quiz.keys=quiz.keys.length===checked().length?[]:$$('.quiz-pick [data-key]').map(t=>t.dataset.key)
    refreshQuiz();refreshQuizSources();break

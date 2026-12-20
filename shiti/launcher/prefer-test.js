@@ -1,5 +1,6 @@
 // SHITI_QA_OUTPUT=prefer zsh shiti/launcher/source-check.zsh. Synthetic fixture only.
 const check=(ok,why)=>{if(!ok)throw Error(why)}
+const hit=selector=>{const el=$(selector);check(el&&!el.disabled,selector);el.click()}
 const wait=async fn=>{
  for(let i=0;i<200;i++){if(fn())return;await new Promise(resolve=>setTimeout(resolve,50))}
  throw Error('timeout')
@@ -69,7 +70,9 @@ try{
  check($('.mixed-preview [data-mix-index="6"] [data-mode="original"]').disabled,'missing source selectable')
  pick(0,'ai')
  check(layers(preview)==='AOOOOOAA','manual AI')
- pick(0,'original')
+ check(examPlan(weak).rows[0].mode==='original','temporary preview changed exam defaults')
+ closeDialog()
+ await practicePreview(weak)
  check(layers(preview)==='OOOOOOAA','restore original')
  closeDialog()
 
@@ -79,7 +82,29 @@ try{
  await flush()
  const after=await request('library')
  check(after.rev===before.rev&&JSON.stringify(after.data.pages)===JSON.stringify(before.data.pages),'source selection changed archive')
- printChoices.clear()
+ hit('.quiz-pick [data-mix-index="0"] [data-mode="ai"]')
+ check(quizRows[0].mode==='ai'&&examPlan(weak).rows[0].mode==='original','quiz leaked into exam')
+ check(mixRows(bookSelection())[0].mode==='original','quiz leaked into book')
+ const native=shitiPreparePrint,sent=[]
+ try{
+  shitiPreparePrint=(items,options,pdf)=>sent.push({items,pdf})
+  await printBook(true)
+  check($('.print-check')&&!sent.length,'book missed original warning')
+  hit('.print-check [data-review-index="0"]')
+  hit('.quiz-review [data-do="useOther"]')
+  if($('.quiz-review'))hit('.quiz-review [data-do="reviewBack"]')
+  hit('.print-check [data-do="continueOutput"]')
+  check(sent.length===1&&sent[0].pdf&&sent[0].items[0].printLayer.startsWith('aiPrintQuestion'),'book switch')
+  await printExam(weak,false)
+  check($('.print-check')&&sent.length===1,'exam missed original warning')
+  hit('.print-check [data-do="continueOutput"]')
+  check(sent.length===2&&!sent[1].pdf&&sent[1].items[0].printLayer.startsWith('teacherSheet'),'exam inherited book')
+  check(quizRows[0].mode==='ai'&&selectedTeacher(weak),'direct output overwrote quiz or default')
+ }finally{shitiPreparePrint=native}
+ const chosen=quiz.keys.join()
+ hit('.quiz .more-trigger')
+ hit('[data-do="resetQuizSources"]')
+ check(quizRows[0].mode==='original'&&quiz.keys.join()===chosen,'reset quiz sources')
  printMatches.clear()
  loadLibrary(after)
  check(examPlan(current).rows.map(r=>r.mode==='original'?'O':'A').join('')==='OOOOOOAA','reloaded defaults')

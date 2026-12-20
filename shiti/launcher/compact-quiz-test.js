@@ -47,6 +47,7 @@ const verify=()=>{
  for(const pdf of [false,true]){
   jobs=[]
   hit(pdf?'#pdfExport':'#print')
+  $('.print-check [data-do="continueOutput"]')?.click()
   check(jobs.length===1&&jobs[0].pdf===pdf&&jobs[0].html===expected,'preview mismatch '+(pdf?'PDF':'print'))
  }
 }
@@ -161,6 +162,7 @@ try{
  for(const selector of ['#pdfExport','#print']){
   saved=false
   hit(selector)
+  $('.print-check [data-do="continueOutput"]')?.click()
   await until(()=>!shitiPrintJob,'output timeout '+selector)
   check(saved&&!$('.dialog')&&rev===revision&&!dirty,'output failed or archive changed '+selector)
  }

@@ -102,7 +102,7 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
         for key in data.get('pages', {}).keys() | deleted.keys():
             if not re.fullmatch('[0-9a-f]{20}', key) or not (folder/'papers'/key/'page.json').is_file():
                 raise RuntimeError(INVALID)
-    checked = {}
+    checked,documents = {},{}
     corrections=archive_guard.corrections_by_page(data)
     for root in (folder/'papers').iterdir():
         if not root.is_dir():
@@ -126,7 +126,7 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
                 entry = data.get('pages',{}).get(meta['id'])
                 if meta['id'] in data.get('pages',{}) and not page_health.valid_selections(entry):
                     raise ValueError
-                info = page_health.verify_page(root,(previous or {}).get(meta['id']))
+                info = page_health.verify_page(root,(previous or {}).get(meta['id']),documents)
                 if (meta['stage']=='ready' and not page_health.valid_page_record(
                         entry,info['height'],info['questions'],corrections[meta['id']])):
                     raise ValueError
@@ -134,6 +134,8 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
                     checked[meta['id']] = info
             except page_health.BROKEN as exc:
                 raise RuntimeError(INVALID) from exc
+    if verify:
+        page_health.check_originals(documents)
     if verify and previous and not previous.keys()<=checked.keys():
         raise RuntimeError(INVALID)
     if verified is not None:
@@ -193,7 +195,7 @@ def transfer(state, ticket, repo):
                 except Exception:
                     result['warning'] = '备份已完成，旧备份清理未确认。可点「立即备份」重试。'
             except Exception as exc:
-                result['error'] = (str(exc)+' 未清理原备份。' if str(exc) in (INVALID,ROLLBACK) else
+                result['error'] = (str(exc)+' 未清理原备份。' if isinstance(exc,page_health.OriginalError) or str(exc) in (INVALID,ROLLBACK) else
                                    '备份未完成，请检查网络、远端空间和本机备份配置。')
             result['finished'] = time.time()
             _write(state/'result.json', result)

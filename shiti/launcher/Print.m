@@ -107,7 +107,7 @@ static ShitiPrintJob *activePrint;
         CGPDFPageRef page=src?CGPDFDocumentGetPage(src,1):NULL;
         if (!page || CGPDFDocumentGetNumberOfPages(src)!=1) {
             if (src) CGPDFDocumentRelease(src);
-            [self finish:error.localizedDescription ?: @"无法生成本页内容。"];
+            [self finish:[NSString stringWithFormat:@"练习卷第 %ld 页生成失败。%@",(long)self.index+1,error.localizedDescription ?: @"请返回预览检查该页题面。"]];
             return;
         }
         CGContextRef ctx=self.context;

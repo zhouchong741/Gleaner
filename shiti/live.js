@@ -98,6 +98,7 @@ function loadLibrary(payload){
   if(!state(p)||state(p).preparing)data.pages[p.id]={...initialPage(p),teacher:state(p)?.teacher||null,aiVersion:state(p)?.aiVersion}
   const previous=old.get(p.id)?.body===p.body?prior?.pages[p.id]:null
   upgradeSelections(p.id,state(p),data.notes,previous)
+  upgradePrintReviews(p,state(p))
   p.questions.forEach(q=>q.pid=p.id)
  }
  Object.defineProperty(data,'boxes',{get:()=>selections().boxes})
@@ -280,7 +281,6 @@ function paperSource(useTeacher){
  st.teacher=useTeacher?current.teacher.version:null
  if(useTeacher)delete st.aiVersion
  else st.aiVersion=current.teacher.version
- for(const b of draft(current))printChoices.set(printIdentity(current,b),useTeacher?'original':'ai')
  refreshProofActions()
  save()
 }
@@ -400,7 +400,7 @@ function refreshPaperViews(){
  quizRows=[];quizPlan=null;study=null;dialogKey=null
  // In-flight comparisons reference the old page objects even if the IDs still match.
  for(const [id,entry] of printMatches)if(!pages.has(id)||entry.pending)printMatches.delete(id)
- for(const key of printChoices.keys())if(!pages.has(JSON.parse(key)[0]))printChoices.delete(key)
+ if(quiz)for(const key of quizChoices().keys())if(!pages.has(JSON.parse(key)[0]))quizChoices().delete(key)
  for(const cache of [compareChoices,originalRuns,expandedExams]){
   for(const group of cache.keys())if(!groups.has(group))cache.delete(group)
  }
