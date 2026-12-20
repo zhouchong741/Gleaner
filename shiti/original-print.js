@@ -55,8 +55,8 @@ function originalSheets(items, options = {}) {
     const title = clean(item.title) || '原题练习'
     const instruction = clean(item.instruction)
     const origin = Number.isInteger(item.part) && item.part>0 ? '原卷第 '+item.part+' 页' : '原卷'
-    const ref = options.quizSheet ? (options.showNumber ? meta(item).title || origin : '') : origin
-    const source = [item.needsReview?'请核对题面':'',ref].filter(Boolean).join(' · ')
+    // Review prompts are interactive controls and do not belong on a child's worksheet.
+    const source = options.quizSheet ? (options.showNumber ? meta(item).title || origin : '') : origin
     return {box:{pid,x,y,w,h,poly:item.poly,printLayer:item.printLayer},number:index+1,title,source,
             instruction:instruction===title||/^请完成下列题目[。.]?$/.test(instruction)?'':instruction,
             compact:w<=column && h<=column*.45}

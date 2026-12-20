@@ -22,7 +22,7 @@ async function request(path,params,file){
  return value
 }
 let catalog=[],deletedPapers=[],current=null,rev=0,data,uid=0,busy=false,scanForm,scanPage
-let saving=null,dirty=false,saveTimer=null
+let saving=null,dirty=false,saveTimer=null,pendingSave=null
 let pageIssues=[]
 const paperCount=()=>pageIndex().byGroup.size
 const pageName=p=>p.title+' · 第 '+p.part+' 页'
@@ -89,6 +89,7 @@ function loadLibrary(payload){
  const prior=data
  catalog=payload.library.map(p=>p.unchanged?old.get(p.id):p)
  pageIssues=payload.issues||[]
+ unfinishedScans=payload.unfinished||[]
  deletedPapers=payload.deleted||[]
  rev=payload.rev
  data={name:'同学',space:0,answers:false,showNumber:false,days:2,notes:{},corrections:{},pages:{},...payload.data}
@@ -180,6 +181,12 @@ function crop(b,clean=false,hide=false,target=null){
 }
 function entire(p,clean=false){return crop({pid:p.id,x:0,y:0,w:900,h:p.height},clean)}
 function showError(err){
+ if(err.saving){
+  const action=err.status===409?btn('keepEdits','留存副本并重新载入','','primary'):btn('retrySave','重试保存','','primary')
+  return modal('有更改尚未保存',`<p>${esc(err.message)}</p>`+(err.status===409?
+   '<p class="helper">可将本窗口的编辑另存到资料库内的「未同步编辑」文件夹，再载入磁盘版本。副本用于手动核对，不会覆盖或自动合并。</p>':''),
+   btn('close','返回检查')+action,'small task-error')
+ }
  const retry=err.checkProgress&&savedTask()
  modal(retry?'暂时无法获取进度':'暂时无法完成',`<p>${esc(err.message||String(err))}</p>`,
   retry?btn('close','关闭')+btn('checkProgress','重新查看进度','','primary'):btn('close','知道了','','primary'),'small task-error')
@@ -189,16 +196,52 @@ function save(){
  clearTimeout(saveTimer)
  saveTimer=setTimeout(()=>flush().catch(showError),140)
 }
+async function sendSave(){
+ // Preserve the exact pre-edit snapshot across a lost response. A subsequent
+ // keystroke must get its own revision after this one is acknowledged.
+ const packet=pendingSave??={operationId:newStudyId(),rev,data:clone(data)}
+ try{
+  let result
+  try{result=await request('save',packet)}
+  catch(e){
+   if(!e.disconnected&&!(e instanceof SyntaxError))throw e
+   result=await request('save',packet)
+  }
+  if(result.rev!==packet.rev+1)throw Error('未收到有效的保存回执，请重试。')
+  rev=result.rev
+  pendingSave=null
+  if(JSON.stringify(packet.data)!==JSON.stringify(data))dirty=true
+ }catch(e){
+  if(e.status)pendingSave=null
+  dirty=true
+  throw Object.assign(e,{saving:true})
+ }
+}
 async function flush(){
  clearTimeout(saveTimer)
  while(dirty||saving){
   if(saving){await saving;continue}
   dirty=false
-  // A failed write must stay pending. A subsequent scan or quit can retry it
-  // with the same revision, without overwriting another window's edits.
-  saving=request('save',{rev,data}).then(s=>{rev=s.rev}).catch(e=>{dirty=true;throw e}).finally(()=>{saving=null})
+  saving=sendSave().finally(()=>{saving=null})
   await saving
  }
+}
+async function keepEdits(){
+ if(!dirty||saving||busy)return
+ busy=true
+ clearTimeout(saveTimer)
+ const app=$('#app')
+ app.inert=true
+ try{
+  const copy=await request('preserveEdits',{rev,data})
+  await reloadLibrary()
+  pendingSave=null;dirty=false
+  quiz=study=null
+  refreshPaperViews()
+  go('home')
+  modal('已保留本地编辑',`<p>当前显示磁盘版本。本地副本请在以下位置核对。</p><p class="helper">${esc(copy.path)}</p>`,
+   btn('close','关闭')+btn('storageReveal','打开资料目录','','primary'))
+ }finally{busy=false;app.inert=false}
 }
 window.addEventListener('beforeunload',e=>{
  if(dirty||saving){e.preventDefault();e.returnValue=''}
@@ -417,8 +460,8 @@ function paperList(q=''){
  return examGroups().filter(pages=>pages.some(p=>match([pageName(p),p.subject,p.date,p.date.replaceAll('-','.'),p.source].join(' '),q))).map(examCard).join('')||empty(catalog.length?'暂无匹配的试卷':'还没有试卷','go:scan','扫描试卷')
 }
 function pageWarning(){
- if(!pageIssues.length)return ''
- return `<div class="notice" role="status"><span>有 ${pageIssues.length} 页资料异常，暂未列入试卷和统计。已保留原记录。</span>${btn('pageIssues','查看详情','info','link')}</div>`
+ const warning=pageIssues.length?`<div class="notice" role="status"><span>有 ${pageIssues.length} 页资料异常，暂未列入试卷和统计。已保留原记录。</span>${btn('pageIssues','查看详情','info','link')}</div>`:''
+ return warning+scanNotice()
 }
 function showPageIssues(){
  const rows=pageIssues.map(p=>`<article class="deleted-paper"><div><h4>${esc(p.title)}</h4>
@@ -683,6 +726,7 @@ function settings(){
  <section class="panel">${head('本机资料',nativeKeychain?'storageSettings':'about',nativeKeychain?'资料存储位置':'查看说明')}
  <div class="settings-row"><span>试卷</span><strong>${paperCount()} 份 · ${catalog.length} 页</strong></div>
  <div class="settings-row"><span>已收录错题</span><strong>${data.boxes.length} 道</strong></div>
+ <div class="settings-row"><span>索引历史</span>${btn('localHistory','查看本机历史','clock','link')}</div>
  <div class="settings-row"><span>本机服务</span>${btn('quit','退出拾题','local')}</div></section></div>`
 }
 function newScan(parent=null){
@@ -880,6 +924,10 @@ async function perform(kind,params={},file=null,resume=null){
    if(scanning && error.stage==='connect')recordScannerResult(scanning,false,error.message)
    updateScanners()
   }
+  if(['scan','import','recoverScan'].includes(kind)&&!dirty&&!saving){
+   try{await reloadLibrary()}catch{}
+   if(unfinishedScans.some(s=>!s.trashed))error.message+=' 可在「试卷管理 → 未完成扫描」查看已保存的原图。'
+  }
   if(kind==='recognizeGroup'&&!error.checkProgress){
    await reloadLibrary()
    const pages=catalog.filter(p=>p.group===(params.group||resume?.group)).sort((a,b)=>a.part-b.part)
@@ -946,6 +994,16 @@ function cropDialog(pdf=false){
 async function handleLive(a,k){
  if(a.startsWith('backup'))return backupUI.action(a,k)
  switch(a){
+  case 'localHistory':return showHistory()
+  case 'scanInbox':return scanInbox(k==='trash')
+  case 'scanPreview':return previewScan(k)
+  case 'recoverScan':return recoverScan(k)
+  case 'discardScan':case 'returnScan':return changeScanTrash(k,a==='discardScan')
+  case 'retrySave':await flush();closeDialog();return toast('已保存')
+  case 'keepEdits':return keepEdits()
+  case 'chooseIndex':return chooseIndex(k)
+  case 'restoreIndex':return restoreIndex(k)
+  case 'useIndex':return desktopSend('backupSwitch',{key:k})
   case 'pageIssues':return showPageIssues()
   case 'repairPage':return perform('repairPage',{id:k})
   case 'storageSettings':return storageSettings()
@@ -1030,6 +1088,7 @@ document.addEventListener('change',({target:t})=>{
 })
 async function boot(){
  const snapshot=await request('library')
+ if(snapshot.recovery)return openRecovery()
  loadLibrary(snapshot)
  go('home')
  desktopSend('ready')

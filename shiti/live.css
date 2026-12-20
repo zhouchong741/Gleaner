@@ -211,3 +211,13 @@
 .backup-version small{display:block;margin-top:3px;color:var(--quiet);overflow-wrap:anywhere}
 .backup-version span:last-child{flex:none;color:var(--violet)}
 .backup-confirm p{overflow-wrap:anywhere}
+
+#app.recovery{display:block}
+.recovery #rail,.recovery #top{display:none}
+.recovery #view{display:grid;place-items:center;height:100vh}
+.recovery .panel{max-width:560px;padding:32px}
+.recovery p{margin:14px 0;line-height:1.7}
+.recovery .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}
+.scan-notice{margin-bottom:12px;flex-wrap:wrap}
+.scan-recovery-preview{display:block;width:100%;height:min(45vh,420px);object-fit:contain;background:var(--bg);border-radius:12px;margin-bottom:8px}
+.scan-recovery-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}

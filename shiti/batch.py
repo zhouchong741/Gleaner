@@ -18,7 +18,7 @@ def _checked_pages(params):
             raise ValueError('试卷页编号重复或无效，请重新核对。')
         approved[ident] = item
 
-    pages = [p for p in eng.catalog() if p['group'] == group and p['stage'] != 'new']
+    pages = [p for p in eng.catalog(group) if p['stage'] != 'new']
     if len(pages) != len(approved) or {p['id'] for p in pages} != set(approved):
         raise ValueError('试卷页数或所属试卷已变化，请重新核对整卷。')
     if (any(type(p.get('part')) is not int or p['part'] < 1 for p in pages)

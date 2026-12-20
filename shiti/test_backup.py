@@ -396,12 +396,69 @@ class BackupTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             backup.fingerprint(self.data)
 
+    def test_print_reviews_are_optional_and_checked_without_rewriting_selections(self):
+        path = self.data/'archive.json'
+        state = json.loads(path.read_bytes())
+        entry = state['data']['pages'][PAGE]
+        sid = 'a'*32
+        entry['boxes'] = [dict(id='1', key=1, x=0, y=0, w=10, h=10)]
+        path.write_text(json.dumps(state))
+        backup.fingerprint(self.data)
+        entry['boxes'][0]['studyId'] = sid
+        entry['printReviews'] = {sid:dict(ai='[1]',original='[2]')}
+        path.write_text(json.dumps(state))
+        backup.fingerprint(self.data)
+        self.assertEqual(state,json.loads(path.read_bytes()))
+        for invalid in ([], {'bad':dict(ai='[]')}, {sid:[]}, {sid:dict(ai=True)}, {sid:dict(extra='[]')}):
+            with self.subTest(invalid=invalid):
+                entry['printReviews'] = invalid
+                path.write_text(json.dumps(state))
+                with self.assertRaises(RuntimeError):
+                    backup.fingerprint(self.data)
+                self.assertEqual(state,json.loads(path.read_bytes()))
+
+    def test_same_note_count_different_keys_keeps_cloud_snapshot(self):
+        path=self.data/'archive.json'
+        state=json.loads(path.read_bytes())
+        for n in range(2):
+            state['rev']+=1
+            state['data']['notes']={PAGE+'/'+str(n):dict(note='保留原记录')}
+            path.write_text(json.dumps(state))
+            self.service.action('backupNow',{})
+            self.assertEqual(bool(self.finish()['error']),bool(n))
+        self.repo.backup.assert_called_once()
+        self.repo.retain.assert_called_once()
+
     def test_skip_only_unchanged_validated_pages(self):
         self.service.action('backupNow', {})
         self.finish()
         with patch('page_health.ready_summary',side_effect=AssertionError):
             self.service.action('backupNow', {})
             self.assertFalse(self.finish()['error'])
+
+    def test_bad_archive_records_never_replace_good_snapshot_even_with_cached_page(self):
+        self.service.action('backupNow',{})
+        self.assertFalse(self.finish()['error'])
+        self.repo.reset_mock()
+        path=self.data/'archive.json'
+        box=dict(id='1',key=1,x=0,y=0,w=10,h=10)
+        for change in [dict(boxes=[dict(key=1,id='1')]),dict(boxes=[dict(box,x=-1)]),
+                       dict(boxes=[dict(box,y=1195)]),dict(boxes=[dict(box,id='9')]),
+                       dict(boxes=[dict(box,poly=[[0,0],[1,0],[1,2]])]),
+                       dict(notes={PAGE+'/1':dict(note=[],star=True)}),
+                       dict(notes={PAGE+'/@study/bad':dict(note='x')}),
+                       dict(corrections={PAGE+':9':dict(lines=['wrong'])}),
+                       dict(corrections={PAGE+':1':dict(lines=[3])})]:
+            with self.subTest(change=change):
+                data=dict(pages={PAGE:dict(boxes=change.get('boxes',[box]))},
+                          notes=change.get('notes',{}),corrections=change.get('corrections',{}))
+                path.write_text(json.dumps(dict(rev=2,data=data)))
+                with self.assertRaises(RuntimeError):
+                    backup.fingerprint(self.data)
+                self.service.action('backupNow',{})
+                self.assertTrue(self.finish()['error'])
+                self.repo.backup.assert_not_called()
+                self.repo.retain.assert_not_called()
 
     def test_unconfigured_never_launches(self):
         self.repo.configured.return_value = False

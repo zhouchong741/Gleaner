@@ -73,15 +73,21 @@ def ready_summary(meta, root, *, compact=False):
                 hasMatchFailure=(source.parent/'match-failure.json').is_file())
 
 
-def valid_selections(entry):
+def valid_selections(entry, height=None, ids=None):
     if not isinstance(entry,dict):
         return False
-    if entry.get('preparing') and 'boxes' not in entry and entry.get('draft') is None:
-        return True
+    reviews=entry.get('printReviews',{})
+    if not isinstance(reviews,dict) or any(
+            not isinstance(sid,str) or not re.fullmatch('[0-9a-f]{32}',sid) or not isinstance(choices,dict)
+            or any(mode not in ('ai','original') or not isinstance(stamp,str)
+                   for mode,stamp in choices.items()) for sid,choices in reviews.items()):
+        return False
+    if entry.get('preparing'):
+        return 'boxes' not in entry and entry.get('draft') is None
     def number(v):
-        return type(v) in (int,float) and math.isfinite(v)
+        return type(v) is int and abs(v)<2**53 or type(v) is float and math.isfinite(v)
     for boxes in (entry.get('boxes'),entry.get('draft') if entry.get('draft') is not None else []):
-        if not isinstance(boxes,list):
+        if not isinstance(boxes,list) or len(boxes)>5000:
             return False
         keys, identities = set(), set()
         for b in boxes:
@@ -90,19 +96,60 @@ def valid_selections(entry):
                     b.get('id') is not None and not isinstance(b['id'],str)):
                 return False
             keys.add(b['key'])
+            if (ids is not None and b.get('id') is not None and b['id'] not in ids or
+                    'ok' in b and type(b['ok']) is not bool or
+                    'kind' in b and b['kind'] not in ('manual','ai','uncertain')):
+                return False
             if 'studyId' in b:
                 sid = b['studyId']
                 if not isinstance(sid,str) or not re.fullmatch('[0-9a-f]{32}',sid) or sid in identities:
                     return False
                 identities.add(sid)
-            if any(k in b for k in ('x','y','w','h')):
-                if not all(number(b.get(k)) for k in ('x','y','w','h')) or min(b['w'],b['h'])<=0:
-                    return False
+            # Same units and rounding tolerance as editor_live.safeDraft. A
+            # legacy selection may lack studyId, but it still needs its crop.
+            if (not all(number(b.get(k)) for k in ('x','y','w','h')) or
+                    min(b['w'],b['h'])<=0 or min(b['x'],b['y'])<-.1 or
+                    b['x']+b['w']>900.1 or height is not None and b['y']+b['h']>height+.1):
+                return False
             poly = b.get('poly')
             if poly is not None and (not isinstance(poly,list) or len(poly)<3 or
-                    any(not isinstance(p,list) or len(p)!=2 or not all(map(number,p)) for p in poly)):
+                    any(not isinstance(p,list) or len(p)!=2 or
+                        not all(number(v) and -.001<=v<=1.001 for v in p) for p in poly) or
+                    len({tuple(p) for p in poly})<3):
                 return False
     return True
+
+
+def invalid_records(data):
+    """Preserve legacy/unlinked notes. Study notes can outlive removed boxes."""
+    from datetime import date
+    for field,sep in (('notes','/'),('corrections',':')):
+        for key,v in data.get(field,{}).items():
+            page,_,suffix = key.partition(sep)
+            bad = not isinstance(v,dict)
+            if not bad and field=='notes':
+                bad = (any(type(v[k]) is not bool for k in ('learned','star','reviewLegacy') if k in v)
+                       or not isinstance(v.get('note',''),str)
+                       or type(v.get('count',0)) is not int or v.get('count',0)<0
+                       or suffix.startswith('@study/') and
+                       (not re.fullmatch('@study/[a-f0-9]{32}',suffix) or page not in data.get('pages',{})))
+                if 'date' in v and v['date']!='':
+                    try:
+                        date.fromisoformat(v['date'])
+                    except (ValueError,TypeError):
+                        bad=True
+            elif not bad:
+                bad = (not suffix or page not in data.get('pages',{}) or
+                       not isinstance(v.get('lines',[]),list) or
+                       any(not isinstance(s,str) for s in v.get('lines',[])) or
+                       any(not isinstance(v.get(k,''),str) for k in ('answer','explain')))
+            if bad:
+                yield field,key
+
+
+def valid_page_record(entry, height, ids, corrections):
+    ids=set(ids)
+    return (entry is None or valid_selections(entry,height,ids)) and ids.issuperset(corrections)
 
 
 def verify_page(root, previous):
@@ -112,8 +159,6 @@ def verify_page(root, previous):
 
     page = metadata(root)
     stage = page['stage']
-    if stage == 'new':
-        return None
     hashes = {}
     for file in sorted(root.rglob('*')):
         if file.is_file():
@@ -123,12 +168,28 @@ def verify_page(root, previous):
     # must never replace the original or silently discard the raw acquisition.
     originals = {k:v for k,v in hashes.items() if k=='original.png' or
                  k.startswith('originals/') and not k.endswith('/.DS_Store')}
+    # Before acquisition finishes, only raw bytes are immutable. A recovery
+    # may legitimately finish a partial original.png or select a new group.
+    raw={k:v for k,v in originals.items() if k!='original.png'} or originals
+    if previous and previous.get('unfinished'):
+        if previous['originals']!=raw:
+            raise ValueError('未完成扫描的原件缺失或变化。')
+        previous=None
+    if stage=='new':
+        if previous:
+            raise ValueError('已保存的扫描页状态异常。')
+        return dict(unfinished=True,originals=raw) if raw else None
     if 'original.png' not in originals or previous and previous['originals']!=originals:
         raise ValueError('扫描原件缺失或变化。')
+    if previous and (previous.get('group',page['group'])!=page['group'] or
+                     previous.get('part',page['part'])!=page['part'] or
+                     'questions' in previous and stage!='ready'):
+        raise ValueError('试卷页序或识别状态异常。')
     digest = hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()
-    checked = dict(version=1, digest=digest, originals=originals)
-    if checked == previous:
-        return checked
+    checked = dict(version=2, digest=digest, originals=originals, group=page['group'],part=page['part'])
+    if (previous and all(previous.get(k)==v for k,v in checked.items()) and
+            (stage!='ready' or ('height' in previous and 'questions' in previous))):
+        return previous
 
     def image(name):
         with Image.open(root/name) as im:
@@ -155,7 +216,8 @@ def verify_page(root, previous):
                 teacher.get('alignedSha',hashes['aligned.png'])!=hashes['aligned.png']):
             raise ValueError('原卷对齐记录不一致。')
     if stage == 'ready':
-        ready_summary(page,root)
+        summary=ready_summary(page,root)
+        checked.update(height=summary['height'],questions=[q['id'] for q in summary['questions']])
         prediction = root/'deepseek/prediction.json'
         if prediction.exists():
             result = json.loads(prediction.read_bytes())

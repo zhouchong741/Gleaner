@@ -64,6 +64,8 @@ class PairingTests(unittest.TestCase):
         engine.set_meta(engine.allocate('另一份'), stage='prepared', body='b'*64)
 
     def test_rotated_spread(self):
+        other=next(p for p in engine.LIB.iterdir() if p.name not in self.ids)
+        (other/'page.json').write_bytes(b'{')
         result = pairing.suggest(self.ids[2], _pdf(self.images, 90, True))
         self.assertEqual(result, dict(rotation=90, layout='spread', matches=[
             dict(id=key, number=i//2+1, half='left' if i%2 == 0 else 'right')

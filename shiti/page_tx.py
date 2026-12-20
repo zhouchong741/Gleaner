@@ -9,7 +9,7 @@ import threading
 
 ACTIVE = '.pending-pages'
 LOCK = threading.RLock()
-FILES = {'page.json','teacher.pdf','pdf.png','aligned.png','original.jpg',
+FILES = {'page.json','teacher.pdf','pdf.png','aligned.png','original.jpg','original.png',
          'preview.jpg','body.png','body-ocr.json','deepseek/review.json',
          'deepseek/prediction.json','deepseek/AI实卷校对.html'}
 

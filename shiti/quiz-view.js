@@ -2,7 +2,8 @@
 // generated from the same plan as the preview, without preview controls.
 function builder(){
  const output=btn('quizSettings','卷面设置','settings')+outputButtons('pdfExport','print',true,true)+
-   moreActions(btn('smart','优先待复习','spark')+btn('shuffle','打乱顺序','shuffle'))
+   moreActions(btn('smart','优先待复习','spark')+btn('shuffle','打乱顺序','shuffle')+
+    btn('restoreQuizOrder','恢复初始顺序','reset'))
  return `<div class="splitrow lead"><h2>生成练习卷</h2><div class="row">${output}</div></div>
  <div class="columns quiz-layout">
   ${quizListPanel()}
@@ -85,10 +86,12 @@ function placeQuizControls(){
     left=Math.max(left,text.getBoundingClientRect().right)
   }
   const el=document.createElement('div')
+  const review=mixNote(row)&&box.unit>=.64&&right-left>=(active?208:148)
+  const end=right-(review?80:0)
   if(active){
    el.className='quiz-inline'
    el.dataset.mixIndex=index
-   const move=right-left<128||box.unit<.64||right>frame.right||right-116<frame.left
+   const move=end-left<128||box.unit<.64||end>frame.right||end-116<frame.left
    el.innerHTML=mixSwitch(row.mode,!!row.original,index,move?'':'preview')
    el.querySelector('[data-mode="ai"]').title=typeInfo(row.p)
    if(move){
@@ -104,9 +107,17 @@ function placeQuizControls(){
    el.textContent=row.mode==='ai'?'AI 整理':'原题'
    el.setAttribute('aria-hidden','true')
   }
-  el.style.left=(right-frame.left+paper.scrollLeft-(right<box.right?10:1))+'px'
+  el.style.left=(end-frame.left+paper.scrollLeft-(right<box.right?10:1))+'px'
   el.style.top=(center-frame.top+paper.scrollTop)+'px'
   content.append(el)
+  if(review){
+   const hint=document.createElement('div')
+   hint.className='quiz-review-flag'
+   hint.style.left=(right-frame.left+paper.scrollLeft-(right<box.right?10:1))+'px'
+   hint.style.top=el.style.top
+   hint.innerHTML=reviewButton(row,index)
+   content.append(hint)
+  }
  }
  floats.replaceChildren(content)
  dock.replaceChildren(...(docked?[docked]:[]))

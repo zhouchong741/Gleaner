@@ -87,6 +87,41 @@ class DesktopBackend(unittest.TestCase):
         self.request(restored,'quit',{})
         self.assertEqual(fresh.wait(timeout=4),0)
 
+    def test_local_history_recovers_a_broken_index_without_writing_the_source(self):
+        self.env['HOME']=str(self.home.parent.resolve())
+        proc=self.launch(APP+['--desktop'])
+        info=self.hello(proc)
+        for n in range(7):
+            payload=dict(pages={},corrections={},notes={'legacy':dict(note=str(n))})
+            self.request(info,'save',dict(rev=n,data=payload,operationId=f'{n:032x}'))
+        self.request(info,'quit',{})
+        self.assertEqual(proc.wait(timeout=5),0)
+        files=sorted((self.home/'.archive-history').glob('*.json'),key=lambda p:p.stat().st_mtime_ns)
+        self.assertEqual(len(files),5)
+        files[0].write_bytes(b'{}')
+        path=self.home/'archive.json'
+        self.env['SHITI_REQUIRE_HOME']='1'
+        for missing in (False,True):
+            if missing:path.unlink()
+            else:path.write_bytes(b'{')
+            proc=self.launch(APP+['--desktop'])
+            info=self.hello(proc)
+            self.assertTrue(self.request(info,'library')['recovery'])
+            self.request(info,'save',dict(rev=0,data=payload),expected=409)
+            self.request(info,'backupNow',{},expected=409)
+            versions=self.request(info,'localHistory')
+            self.assertEqual([i['rev'] for i in versions],[7,6,5,4])
+            self.request(info,'restoreIndex',{'id':'../bad'},expected=400)
+            copy=self.request(info,'restoreIndex',{'id':versions[0]['id']})
+            folder=Path(copy['path'])
+            self.assertTrue(folder.is_relative_to(self.home.parent.resolve()))
+            self.assertEqual(json.loads((folder/'archive.json').read_bytes())['data'],payload)
+            self.assertFalse((folder/'session.json').exists())
+            self.assertEqual(path.exists(),not missing)
+            if not missing:self.assertEqual(path.read_bytes(),b'{')
+            self.request(info,'quit',{})
+            self.assertEqual(proc.wait(timeout=5),0)
+
     def test_scan_after_empty_folder_moves(self):
         # Exercise the real HTTP scan path, without touching the scanner.
         worker="""

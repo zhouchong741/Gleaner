@@ -29,6 +29,9 @@
         if(!self.window.visible||self.testCloseButton)exit(6);
         self.testCloseButton=2;
         [self.window performClose:nil];
+        NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:8];
+        while(self.closing && deadline.timeIntervalSinceNow>0)
+            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
         if(self.window.visible)exit(4);
         [self applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
         if(!self.window.visible)exit(5);

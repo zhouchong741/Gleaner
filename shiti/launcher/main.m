@@ -400,7 +400,7 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
     self.dataHome=[NSUserDefaults.standardUserDefaults stringForKey:DataDirectoryKey];
     self.customHome=self.dataHome.length>0;
     if(self.customHome){
-        NSString *problem=ShitiCheckLibrary(self.dataHome);
+        NSString *problem=ShitiCheckForLaunch(self.dataHome);
         if(problem){[self locateLibrary:problem];return;}
     }else self.dataHome=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/拾题"];
 #endif
@@ -430,8 +430,20 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
 - (BOOL)windowShouldClose:(NSWindow *)window {
     if(window.attachedSheet||self.closing||self.switching||NSApp.modalWindow)return NO;
     if(![self confirmCloseQuitting:NO])return NO;
-    [window orderOut:nil];
-    if(self.ready)[self.web evaluateJavaScript:@"flush().catch(showError);void 0" completionHandler:nil];
+    if(!self.ready){[window orderOut:nil];return NO;}
+    self.closing=YES;
+    [self.web callAsyncJavaScript:@"return await desktopHide()" arguments:@{}
+        inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id ok,NSError *error){
+        self.closing=NO;
+        if([ok isEqual:@YES] && !error){[window orderOut:nil];return;}
+        [self show:nil];
+        if(error){
+            NSAlert *alert=[NSAlert new];
+            alert.messageText=@"无法确认更改是否已保存";
+            alert.informativeText=@"已保留当前窗口，请检查资料库后再关闭。";
+            [alert beginSheetModalForWindow:window completionHandler:nil];
+        }
+    }];
     return NO;
 }
 - (void)reply:(BOOL)ok {
@@ -512,11 +524,11 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
         return;
     }
 #endif
-    if([name isEqual:@"ready"] && !self.closing){
+    if(([name isEqual:@"ready"] || [name isEqual:@"recoveryReady"]) && !self.closing){
         self.ready=YES;
         [self.web.window makeFirstResponder:self.web];
         // Home has rendered. Discovery and the driver session must never gate ready.
-        BOOL autoCheck=YES;
+        BOOL autoCheck=[name isEqual:@"ready"];
 #ifdef SHITI_QA
         // Hardware is opt-in. Offline tests invoke the same startup hook with mocks.
         autoCheck=NSProcessInfo.processInfo.environment[@"SHITI_QA_WATCH_SCANNERS"]!=nil;

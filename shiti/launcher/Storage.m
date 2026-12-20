@@ -48,14 +48,14 @@ static BOOL safeTree(NSString *path, BOOL optional) {
 }
 
 static NSString *checkTrees(NSString *home) {
-    for(NSString *name in @[@"papers",@"tools",@"废纸篓"]){
+    for(NSString *name in @[@"papers",@"tools",@"废纸篓",@".archive-history",@"未同步编辑"]){
         if(!safeTree([home stringByAppendingPathComponent:name],![name isEqual:@"papers"]))
             return @"资料目录包含符号链接、特殊文件或无法读取的项目，请检查后重试。";
     }
     return nil;
 }
 
-NSString *ShitiCheckLibrary(NSString *home) {
+static NSString *checkLibrary(NSString *home, BOOL launch) {
     // Recheck after waiting for the old service and on subsequent launches.
     if([home.stringByDeletingLastPathComponent isEqual:[NSHomeDirectory() stringByAppendingPathComponent:restoreRoot]] &&
        ![ShitiRestoredPath(NSHomeDirectory(),home.lastPathComponent) isEqual:home])
@@ -63,11 +63,16 @@ NSString *ShitiCheckLibrary(NSString *home) {
     if(!directory(home) || !directory([home stringByAppendingPathComponent:@"papers"]))
         return @"找不到资料目录或其中的 papers 文件夹。请连接原磁盘或重新选择资料库。";
     NSString *archive=[home stringByAppendingPathComponent:@"archive.json"];
+    struct stat st;
+    if(lstat(archive.fileSystemRepresentation,&st)?errno!=ENOENT:!S_ISREG(st.st_mode))
+        return @"资料索引路径异常，请检查资料库。";
     NSData *bytes=regularFile(archive)?[NSData dataWithContentsOfFile:archive]:nil;
     id state=bytes?[NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil]:nil;
     if(![state isKindOfClass:NSDictionary.class] || ![state[@"rev"] isKindOfClass:NSNumber.class] ||
-       ![state[@"data"] isKindOfClass:NSDictionary.class])
-        return @"缺少有效的 archive.json。请选择完整的拾题资料目录。";
+       ![state[@"data"] isKindOfClass:NSDictionary.class]){
+        if(!launch || !directory([home stringByAppendingPathComponent:@".archive-history"]))
+            return @"缺少有效的 archive.json。请选择完整的拾题资料目录。";
+    }
     NSFileManager *fm=NSFileManager.defaultManager;
     NSString *problem=checkTrees(home);
     if(problem)return problem;
@@ -82,6 +87,9 @@ NSString *ShitiCheckLibrary(NSString *home) {
         return @"资料目录不可写。请检查磁盘和文件夹权限。";
     return nil;
 }
+
+NSString *ShitiCheckLibrary(NSString *home) { return checkLibrary(home,NO); }
+NSString *ShitiCheckForLaunch(NSString *home) { return checkLibrary(home,YES); }
 
 NSString *ShitiCheckDestination(NSString *source, NSString *destination) {
     NSString *parent=destination.stringByDeletingLastPathComponent;
@@ -107,7 +115,7 @@ static NSString *copyToStage(NSString *source, NSString *stage) {
        [fm fileExistsAtPath:[source stringByAppendingPathComponent:@".pending-pages"]])
         return @"仍有待恢复的资料操作。请重新打开原资料库后再迁移。";
     // Only persistent data travels. Never copy a live session, lock or executable cache.
-    for(NSString *item in @[@"papers",@"archive.json",@"废纸篓"]){
+    for(NSString *item in @[@"papers",@"archive.json",@"废纸篓",@".archive-history",@"未同步编辑"]){
         NSString *src=[source stringByAppendingPathComponent:item];
         NSString *dst=[stage stringByAppendingPathComponent:item];
         struct stat st;

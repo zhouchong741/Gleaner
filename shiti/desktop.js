@@ -23,6 +23,7 @@ window.shitiKeyStatus=(status,message)=>{
  if(message)toast(message)
 }
 function desktopCommand(command){
+ if(recoveryMode)return
  if(busy||shitiPrintJob){toast('请先等待当前任务完成');return}
  if(command==='print'||command==='pdf')return shitiPrint(command==='pdf')
  if(command==='find'){
@@ -42,13 +43,24 @@ function desktopCommand(command){
  }
  if(Object.hasOwn(titles,command))action('go:'+command)
 }
+async function desktopHide(){
+ const app=$('#app'),layer=$('#layer'),before=[app.inert,layer.inert]
+ app.inert=layer.inert=true
+ try{await flush();return true}
+ catch(e){showError(e);return false}
+ finally{[app.inert,layer.inert]=before}
+}
 async function desktopClose(owned){
  if(busy||shitiPrintJob)return {state:'busy'}
- try{await flush()}catch{return {state:'unsaved'}}
- if(owned){
-  try{await request('quit',{})}catch{return {state:'server'}}
- }
- return {state:'closed'}
+ const app=$('#app'),layer=$('#layer'),before=[app.inert,layer.inert]
+ app.inert=layer.inert=true
+ try{
+  try{await flush()}catch(e){showError(e);return {state:'unsaved'}}
+  if(owned){
+   try{await request('quit',{})}catch{return {state:'server'}}
+  }
+  return {state:'closed'}
+ }finally{[app.inert,layer.inert]=before}
 }
 
 // The native host alone supplies paths and presents folder pickers. Never accept

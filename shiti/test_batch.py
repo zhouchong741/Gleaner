@@ -54,6 +54,16 @@ class WholePaper(unittest.TestCase):
     def run_batch(self):
         return batch.identify_group(self.params,self.events.append,key_channel=self.channel)
 
+    def test_validate_only_affected_group(self):
+        other=engine.allocate('另卷')
+        engine.set_meta(other,stage='local')
+        (other/'page.json').write_bytes(b'{')
+        self.assertTrue(batch._checked_pages(self.params))
+        (self.pages[-1]/'page.json').write_bytes(b'{')
+        with self.assertRaises(ValueError):
+            self.run_batch()
+        self.predict.assert_not_called()
+
     def approve(self,index,legacy=False):
         root=self.pages[index]
         image=Image.new('RGB',(720,880),'white')

@@ -21,6 +21,8 @@ PARENT_PID=os.getppid()
 START_FAILED='本机拾题服务未能启动，请检查应用及资料目录权限后重试。'
 try:
     import engine as eng
+    import archive_guard
+    import scan_recovery
     import backup
     import page_tx
     import paper_history
@@ -49,23 +51,58 @@ def webapp():
     def content(file):return file.read_text(encoding='utf-8')
     styles='\n'.join(content(f) for f in [demo/'design.css',demo/'scrollbars.css',demo/'print.css',HERE/'live.css',HERE/'exam.css',HERE/'sources.css',HERE/'practice.css',HERE/'mix.css',HERE/'quiz-view.css',HERE/'quiz-list.css',HERE/'more.css'])
     desktop=[f for f in (HERE/'print-native.js',HERE/'desktop.js') if f.is_file()]
-    scripts='\n;\n'.join(content(f) for f in [demo/'scrollbars.js',demo/'print.js',demo/'picker.js',*desktop,HERE/'study.js',HERE/'app.js',HERE/'exam.js',HERE/'sources.js',HERE/'original-print.js',HERE/'source-review.js',HERE/'practice.js',HERE/'ai-print.js',HERE/'typeset.js',HERE/'mix.js',HERE/'quiz-list.js',HERE/'quiz-view.js',HERE/'more.js',HERE/'backup.js',HERE/'live.js'])
+    scripts='\n;\n'.join(content(f) for f in [demo/'scrollbars.js',demo/'print.js',demo/'picker.js',*desktop,HERE/'study.js',HERE/'app.js',HERE/'exam.js',HERE/'sources.js',HERE/'original-print.js',HERE/'source-review.js',HERE/'practice.js',HERE/'ai-print.js',HERE/'typeset.js',HERE/'mix.js',HERE/'quiz-review.js',HERE/'quiz-list.js',HERE/'quiz-view.js',HERE/'more.js',HERE/'backup.js',HERE/'recovery.js',HERE/'live.js'])
     return content(HERE/'shell.html').replace('@STYLE@',styles).replace('@ART@',content(demo/'hero.svg')).replace('@CODE@',scripts)
 
 def archive():
-    return read(STATE) if STATE.exists() else {'rev':0,'data':{}}
+    return archive_guard.load(STATE)
 
-def save(payload):
+def save(payload,backups=None):
     with MUTEX:
         old=archive()
-        if old['rev']!=payload.get('rev'):
+        operation=payload.get('operationId')
+        if operation is not None and (not isinstance(operation,str) or not re.fullmatch('[0-9a-f]{32}',operation)):
+            raise ValueError('保存请求标识无效。')
+        base=payload.get('rev')
+        if operation and operation==old.get('lastSave'):
+            # The receipt and the content share one atomic replacement. Compare
+            # the exact visible payload, including types (False is not 0).
+            if (type(base) is int and base+1==old['rev'] and
+                    json.dumps(payload.get('data'),sort_keys=True)==json.dumps(paper_history.visible_data(old),sort_keys=True)):
+                return dict(rev=old['rev'])
+            raise Conflict('保存请求与已有记录不一致，已保留原记录。')
+        if type(base) is not int or old['rev']!=base:
             raise Conflict('其他窗口已更新错题本，请刷新后继续。本次更改未覆盖磁盘记录。')
         data=payload['data']
         if not isinstance(data,dict) or not all(isinstance(data.get(k),dict) for k in ['pages','notes','corrections']):
             raise ValueError('错题本格式不正确。')
         rev=old['rev']+1
-        write(STATE,dict(old,rev=rev,data=paper_history.merge_save(old,data)))
+        merged=paper_history.merge_save(old,data)
+        archive_guard.check(dict(old,data=merged))
+        with page_tx.LOCK:
+            eng.validate_edits(old['data'],merged)
+        updated=dict(old,rev=rev,data=merged)
+        updated.pop('lastSave',None)
+        if operation:updated['lastSave']=operation
+        write(STATE,updated)
+        archive_guard.remember(STATE)
+        if backups:backups.changed()
         return dict(rev=rev)
+
+
+def preserve_edits(payload):
+    """An explicit conflict export, separate from the primary and its rotation."""
+    if payload.get('rev')==archive()['rev']:
+        raise ValueError('资料版本未改变，请重新保存。')
+    copy=archive_guard.check(dict(rev=payload.get('rev'),data=payload.get('data')))
+    folder=STATE.parent/'未同步编辑'
+    folder.mkdir(mode=0o700,exist_ok=True)
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError('请检查未同步编辑目录。')
+    target=folder/(time.strftime('%Y%m%d-%H%M%S-')+secrets.token_hex(8)+'.json')
+    write(target,copy)
+    page_tx.sync(folder)
+    return dict(path=str(target))
 
 class Conflict(Exception):pass
 
@@ -128,6 +165,9 @@ def friendly(e):
     return '无法完成本机处理，请检查文件。错误类型为 '+type(e).__name__
 
 def perform(kind,params,raw,progress):
+    if kind=='recoverScan':
+        progress('正在核对原件并恢复扫描页')
+        return scan_recovery.process(params)
     if kind in ('scan','import'):
         return eng.scan(params,raw if kind=='import' else None,progress)
     if kind=='recognizeGroup':
@@ -233,11 +273,17 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(known,dict):raise ValueError('试卷目录版本无效。')
         with MUTEX, page_tx.LOCK:
             if hasattr(self.server,'lease'):self.server.lease.check()
+            if getattr(self.server,'recovery',False):
+                return dict(recovery=True)
             trash.recover(STATE)
             state=archive()
-            pages,issues=eng.library_pages(state['data'].get('pages',{}),known)
+            data=state['data']
+            invalid={re.split('[:/]',key,1)[0] for _,key in eng.page_health.invalid_records(data)}
+            unfinished=[]
+            pages,issues=eng.library_pages(data.get('pages',{}),known,invalid=invalid,unfinished=unfinished,
+                                          corrections=archive_guard.corrections_by_page(data))
             return dict(rev=state['rev'],data=paper_history.visible_data(state),
-                        deleted=paper_history.summaries(state),library=pages,issues=issues,
+                        deleted=paper_history.summaries(state),library=pages,issues=issues,unfinished=unfinished,
                         job=current if current and current['status']=='busy' else None)
 
     def handle_call(self):
@@ -252,8 +298,13 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts)<2 or not hmac.compare_digest(parts[0].encode(),TOKEN.encode()):
             return self.send({'error':'访问凭证已失效，请双击「拾题」重新打开。'},status=403)
         op=parts[1]
+        if getattr(self.server,'recovery',False) and op not in ('ping','library','localHistory','restoreIndex','quit'):
+            raise Conflict('当前资料索引异常，已暂停写入和自动备份。')
         backups=getattr(self.server,'backups',None)
         if self.command=='GET':
+            if op=='localHistory':
+                with MUTEX:
+                    return self.send([item for item,_ in archive_guard.snapshots(STATE.parent)])
             if op=='backupStatus':
                 with MUTEX:
                     status=backups.status() if backups else backup.unavailable()
@@ -310,6 +361,12 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError('请选择原版 PDF 或图片。')
         if op=='library':
             return self.send(self.library_snapshot(params['known']))
+        if op=='previewScan':
+            with MUTEX:
+                if current and current['status']=='busy':raise Conflict('请等待当前任务完成。')
+                if hasattr(self.server,'lease'):self.server.lease.check()
+            with ORIGINAL_PREVIEWS:
+                return self.send(scan_recovery.process(params,preview=True))
         if op=='layers':
             with MUTEX, page_tx.LOCK:
                 layers=eng.page_layers(params['pages'])
@@ -370,10 +427,15 @@ class Handler(BaseHTTPRequestHandler):
             if getattr(self.server,'stopping',False):
                 raise Conflict('拾题正在退出，请重新打开。')
             if hasattr(self.server,'lease'):self.server.lease.check()
+            if op=='restoreIndex':
+                if current and current['status']=='busy' or backups and backups.phase=='restore':
+                    raise Conflict('请等待当前任务完成。')
+                return self.send(backup.restore_history(STATE.parent,params.get('id'),backup.RESTORE_ROOT))
             trash.recover(STATE)
             if op=='save':
-                result=save(params)
-                if backups:backups.changed()
+                result=save(params,backups)
+            elif op=='preserveEdits':
+                result=preserve_edits(params)
             elif op in ('backupToggle','backupNow','backupHistory','backupRestore'):
                 if not backups:raise RuntimeError('请在正式版中配置本机备份。')
                 if current and current['status']=='busy' and op in ('backupNow','backupRestore'):
@@ -390,7 +452,11 @@ class Handler(BaseHTTPRequestHandler):
                 # Completed jobs may still contain page data from the old catalog.
                 if op=='deletePaper':jobs.clear()
                 if backups:backups.changed()
-            elif op in ['scan','crop','recognize','recognizeGroup','import','pdf','linkPDF','matchPDF','detach','rename','repairPage']:
+            elif op=='trashScan':
+                if current and current['status']=='busy':raise Conflict('请等待当前任务完成。')
+                result=scan_recovery.trash(params.get('id'),params.get('trashed'))
+                if backups:backups.changed()
+            elif op in ['scan','crop','recognize','recognizeGroup','import','pdf','linkPDF','matchPDF','detach','rename','repairPage','recoverScan']:
                 if op=='import' and not upload:raise ValueError('请选择图片。')
                 result=start_job(op,params,raw,backups)
             else:
@@ -471,15 +537,23 @@ def main():
                     raise RuntimeError('原有拾题服务尚未就绪。')
                 time.sleep(.12)
         page_tx.recover(HOME)
-        trash.recover(STATE)
+        try:
+            archive()
+            recovery=False
+        except eng.page_health.BROKEN:
+            recovery=True
+        if not recovery:
+            trash.recover(STATE)
+            archive_guard.remember(STATE)
         with ThreadingHTTPServer(('127.0.0.1',0),Handler) as srv:
             info=dict(pid=os.getpid(),port=srv.server_port,token=TOKEN)
             write(SESSION,info)
             srv.lease=StoreLease(lock,info)
+            srv.recovery=recovery
             srv.backups=None
             srv.stop_backups=threading.Event()
             try:
-                if desktop and key_channel is not None and os.environ.get('SHITI_DESKTOP_BACKUP')=='1':
+                if not recovery and desktop and key_channel is not None and os.environ.get('SHITI_DESKTOP_BACKUP')=='1':
                     try:
                         srv.backups=backup.Backups(HOME,MUTEX,strict=eng.REQUIRE_HOME)
                     except (OSError,ValueError,RuntimeError):

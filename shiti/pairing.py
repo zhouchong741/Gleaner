@@ -74,7 +74,7 @@ def suggest(ident, inspection):
         if root.is_symlink() or (root/'page.json').is_symlink():
             return None
         group = engine.read(root/'page.json')['group']
-        scans = sorted((p for p in engine.catalog() if p['group'] == group and p['stage'] != 'new'),
+        scans = sorted((p for p in engine.catalog(group) if p['stage'] != 'new'),
                        key=lambda p: p['part'])
         n, count = len(scans), inspection['count']
         if not (1 <= n <= MAX_SCANS and count == len(inspection['pages']) and n in (count, 2*count)):

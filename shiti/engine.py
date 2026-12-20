@@ -1,6 +1,7 @@
 """Local single-user acquisition and processing. Page IDs never contain path components."""
 import json
 import os
+import hashlib
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import paper_history
 import page_health
 import page_tx
+import archive_guard
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -34,7 +36,7 @@ BIN = HOME/'tools'
 def ensure_storage():
     if REQUIRE_HOME:
         archive=HOME/'archive.json'
-        if (not HOME.is_dir() or not LIB.is_dir() or not archive.is_file()
+        if (not HOME.is_dir() or not LIB.is_dir() or not (archive.is_file() or (HOME/archive_guard.HISTORY).is_dir())
                 or archive.is_symlink() or (HOME/'service.lock').is_symlink()):
             raise RuntimeError('所选资料库不完整，请检查目录与磁盘连接。')
     for path in (HOME, LIB, BIN):
@@ -100,6 +102,8 @@ def set_meta(root,*,destination=None,**kw):
         data.pop('autoMatch',None)
     data.update(kw)
     write(destination or path,data)
+    if destination is None and root.parent==LIB and kw.get('stage') in ('local','prepared','ready'):
+        remember_pages([data])
     return data
 
 def allocate(title='',subject='数学',size='A4',part=1,group=None,**_):
@@ -124,23 +128,81 @@ def allocate(title='',subject='数学',size='A4',part=1,group=None,**_):
         group=group or ident,date=now.date().isoformat(),created=now.isoformat(),stage='new'))
     return root
 
-def catalog():
+def _index_digest(rows):
+    return hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
+
+
+def page_owners():
+    """Local last-known membership, never a source of editable page content."""
+    path=LIB.parent/'.page-index.json'
+    try:
+        if path.is_symlink() or not path.is_file():
+            return {}
+        index=read(path)
+        rows=index['pages']
+        if not isinstance(rows,dict) or _index_digest(rows)!=index['digest']:
+            return {}
+        for ident,(group,part) in rows.items():
+            if (not re.fullmatch('[a-f0-9]{20}',ident) or not re.fullmatch('[a-f0-9]{20}',group)
+                    or type(part) is not int or part<1):
+                return {}
+        return rows
+    except page_health.BROKEN:
+        return {}
+
+
+def remember_pages(pages):
+    with page_tx.LOCK:
+        path=LIB.parent/'.page-index.json'
+        if path.is_symlink():return
+        rows=page_owners()
+        # Committed pages never change group or part in this version.
+        changed=False
+        for page in pages:
+            if page['stage']!='new' and page['id'] not in rows:
+                rows[page['id']]=[page['group'],page['part']]
+                changed=True
+        if changed:
+            try:
+                write(path,dict(pages=rows,digest=_index_digest(rows)))
+            except OSError:
+                # Losing this optional cache can only make a later operation
+                # more restrictive. It must not undo a successful acquisition.
+                pass
+
+
+def page_ids(saved,owners):
+    return ({p.name for p in LIB.iterdir() if re.fullmatch('[a-f0-9]{20}',p.name)}
+            | set(saved) | set(owners)) - hidden_pages()
+
+
+def catalog(group=None):
+    """Read a complete group. Never infer ownership or page order from gaps."""
+    if not group and not LIB.exists() and not REQUIRE_HOME:return []
+    owners=page_owners()
+    saved=archive_guard.load(LIB.parent/'archive.json')['data'].get('pages',{})
     pages=[]
-    hidden=hidden_pages()
-    for file in LIB.glob('*/page.json'):
-        if file.parent.name in hidden:continue
-        root=_page_root(file.parent.name)
-        page=read(root/'page.json')
-        if page.get('id')!=root.name:
-            raise ValueError('试卷编号与目录不一致，请检查资料库。')
-        pages.append(page)
+    for ident in page_ids(saved,owners):
+        prior=owners.get(ident)
+        try:
+            page=page_health.metadata(_page_root(ident))
+        except page_health.BROKEN:
+            if group and prior and prior[0]!=group:
+                continue
+            raise ValueError('有页面资料损坏，无法确认这份试卷是否完整。请先在试卷管理核对异常页。') from None
+        if prior and (prior!=[page['group'],page['part']] or page['stage']=='new'):
+            if group and group not in (prior[0],page['group']):continue
+            raise ValueError('试卷归属或页码与原记录不一致，请核对资料库。')
+        if not group or page['group']==group:
+            pages.append(page)
+    remember_pages(pages)
     return sorted(pages,key=lambda p:p['created'],reverse=True)
 
 def next_part(group):
     # An interrupted capture may retain a partial image for recovery. It is
     # not yet a visible page and must not reserve a number on the next scan.
     if not group:return 1
-    return 1+max((p['part'] for p in catalog() if p['group']==group and p['stage']!='new'),default=0)
+    return 1+max((p['part'] for p in catalog(group) if p['stage']!='new'),default=0)
 
 def native(name):
     components={'vision':(BASE/'ai/vision.swift','本地 OCR'),
@@ -272,7 +334,10 @@ def _capture(root,progress,scanner,timeout=145):
     return settings
 
 def _original_files(root):
-    return [p for p in (root/'originals').iterdir() if p.suffix.lower() in ('.tif','.tiff','.png','.jpg','.jpeg')
+    folder=root/'originals'
+    if folder.is_symlink():raise ValueError('原件目录异常。')
+    if not folder.is_dir():return []
+    return [p for p in folder.iterdir() if (p.name=='import' or p.suffix.lower() in ('.tif','.tiff','.png','.jpg','.jpeg','.webp'))
             and not p.is_symlink() and p.is_file()]
 
 def acquire(root,upload=None,progress=lambda s:None,scanner=None):
@@ -290,6 +355,12 @@ def acquire(root,upload=None,progress=lambda s:None,scanner=None):
         source='导入图片'
     progress(ScanProgress('正在保存原件并生成预览','save'))
     file.chmod(0o600)
+    im=read_input(file)
+    im.save(root/'original.png')
+    preview(im,root/'original.jpg')
+    set_meta(root,source=source,stage='local',dimensions=list(im.size),angle=0,**extra)
+
+def read_input(file):
     try:
         with Image.open(file) as src:
             if src.format not in ('JPEG','PNG','TIFF','WEBP') or max(src.size)>12000 or src.width*src.height>45000000 or getattr(src,'n_frames',1)!=1:
@@ -298,9 +369,7 @@ def acquire(root,upload=None,progress=lambda s:None,scanner=None):
     except (UnidentifiedImageError,Image.DecompressionBombError) as exc:
         raise ValueError('无法打开图片，请检查格式及大小。') from exc
     im.info.clear()
-    im.save(root/'original.png')
-    preview(im,root/'original.jpg')
-    set_meta(root,source=source,stage='local',dimensions=list(im.size),angle=0,**extra)
+    return im
 
 def preview(im,file):
     im=im.copy()
@@ -369,7 +438,8 @@ def scan(options,upload=None,progress=lambda s:None):
     try:
         acquire(root,upload,progress=progress,scanner=scanner)
     except Exception:
-        if root.is_dir() and not _original_files(root):
+        if (root.is_dir() and not _original_files(root) and not (root/'original.png').exists()
+                and not any((root/'originals').iterdir())):
             shutil.rmtree(root)
         raise
     progress(ScanProgress('正在用 Apple Vision 定位正文，排除卷头并核对文字','ocr'))
@@ -564,7 +634,6 @@ def summary(meta):
 def page_version(root):
     # Atomic replacement, in-place edits and a library move all invalidate the
     # cached page. No cache is stored in the user's papers or their backups.
-    import hashlib
     versions=[]
     for name in ('page.json','aligned.png','preview.jpg','body.png','body-ocr.json',
                  'deepseek/AI实卷校对.html','deepseek/review.json',
@@ -609,14 +678,13 @@ def page_layers(items):
     return layers
 
 
-def library_pages(saved,known=None):
+def library_pages(saved,known=None,*,invalid=(),corrections=None,unfinished=None):
     """Keep every archive entry, even when one page cannot be displayed."""
     pages, issues = [], []
     known = known or {}
-    hidden = hidden_pages()
-    ids = {p.name for p in LIB.iterdir() if re.fullmatch('[0-9a-f]{20}', p.name)}
-    ids.update(key for key in saved if re.fullmatch('[0-9a-f]{20}', key))
-    for ident in sorted(ids - hidden):
+    owners=page_owners()
+    verified=[]
+    for ident in sorted(page_ids(saved,owners)):
         root = LIB/ident
         if root.is_symlink() or (root/'page.json').is_symlink() or (root/'deepseek').is_symlink():
             raise ValueError('试卷资料包含符号链接，请检查资料库。')
@@ -628,10 +696,20 @@ def library_pages(saved,known=None):
                 meta = page_health.metadata(root)
             else:
                 meta,_ = indexed_page(root,version)
+            if ident in owners and (owners[ident]!=[meta['group'],meta['part']] or meta['stage']=='new'):
+                issues.append(dict(id=ident,title='卷页归属异常 · '+ident[:8],repair=False))
+                continue
+            verified.append(meta)
             if meta['stage'] == 'new':
+                if unfinished is not None and (_original_files(root) or (root/'original.png').is_file()):
+                    if ident in saved:
+                        raise ValueError('已保存的页面状态异常。')
+                    unfinished.append({k:meta[k] for k in ('id','group','title','part','created','subject')} |
+                                      dict(trashed=meta.get('scanTrash') is True))
                 continue
             entry = saved.get(ident)
-            if ident in saved and meta['stage']=='ready' and not page_health.valid_selections(entry):
+            if ident in invalid or (ident in saved and meta['stage']=='ready' and
+                    not valid_saved_page(root,version,entry,(corrections or {}).get(ident,()))):
                 issues.append(dict(id=ident,title=f"{meta['title']} · 第 {meta['part']} 页",repair=False))
                 continue
             pages.append(dict(id=ident,unchanged=True,created=meta['created']) if unchanged else meta)
@@ -645,7 +723,36 @@ def library_pages(saved,known=None):
             repair = bool(meta and meta['stage']=='ready' and any(
                 (root/'deepseek'/n).is_file() for n in ('prediction.json','response.json')))
             issues.append(dict(id=ident, title=title, repair=repair))
+    remember_pages(verified)
     return sorted(pages,key=lambda p:p['created'],reverse=True), issues
+
+
+@lru_cache(maxsize=16384)
+def _page_limits(root,version):
+    # Do not reload a full layer on an incremental refresh after LRU eviction.
+    page,_=indexed_page(root,version)
+    return page['height'],frozenset(q['id'] for q in page['questions'])
+
+
+def valid_saved_page(root,version,entry,corrections):
+    if not isinstance(entry,dict):
+        return False
+    height,ids=_page_limits(root,version)
+    return page_health.valid_page_record(entry,height,ids,corrections)
+
+
+def validate_edits(old,data):
+    archive_guard.validate_update(old,data)
+    # Check only edited pages, so a damaged unrelated page stays quarantined.
+    changed={k for k,v in data['pages'].items() if old.get('pages',{}).get(k)!=v}
+    changed.update(k.partition(':')[0] for k,v in data['corrections'].items()
+                   if old.get('corrections',{}).get(k)!=v)
+    corrections=archive_guard.corrections_by_page(data)
+    for ident in changed:
+        root=get_root(ident)
+        if page_health.metadata(root)['stage']=='ready':
+            if not valid_saved_page(root,page_version(root),data['pages'][ident],corrections[ident]):
+                raise ValueError('选框或人工修正与题面不一致，本次更改未写入。')
 
 
 def repair_page(ident, data):
@@ -713,11 +820,10 @@ def rename(ident,title):
     group=read(get_root(ident)/'page.json')['group']
     with tempfile.TemporaryDirectory(dir=LIB.parent) as work:
         changes=[]
-        for p in catalog():
-            if p['group']==group:
-                root=get_root(p['id'])
-                target=Path(work)/p['id']
-                set_meta(root,destination=target,title=title)
-                changes.append((root/'page.json',target))
+        for p in catalog(group):
+            root=get_root(p['id'])
+            target=Path(work)/p['id']
+            set_meta(root,destination=target,title=title)
+            changes.append((root/'page.json',target))
         page_tx.commit(LIB.parent,changes)
     return dict(id=ident)

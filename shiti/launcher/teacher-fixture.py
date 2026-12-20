@@ -113,6 +113,8 @@ pages = []
 group = None
 for part, scene in enumerate(SCENES, 1):
     blank, marked, questions = worksheet(part, scene)
+    if os.getenv('SHITI_QA_OUTPUT') == 'quiz' and part == 2:
+        questions[0]['doubt'] = '配图信息需要对照原卷。'
     pages.append(blank)
     root = engine.allocate('二年级数学单元练习（合成样例）', '数学', 'A4', group=group)
     if os.getenv('SHITI_QA_OUTPUT') != 'finish':

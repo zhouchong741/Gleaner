@@ -111,9 +111,9 @@ function mixName(rows){
 // The alternate contributes dimensions and text metrics only. Its SVG layer,
 // polygon and page content must never be referenced by the print document.
 function quizMeasureItem(item){
- const {pid,id,part,x,w,title,instruction,needsReview}=item
+ const {pid,id,part,x,w,title,instruction}=item
  const {y,h}=item.printTrim||item
- return {pid,id,part,x,y,w,h,title,instruction,needsReview}
+ return {pid,id,part,x,y,w,h,title,instruction}
 }
 function composePlan(rows,p,quizOptions=null){
  const alternatives=quizOptions?.quizSheet?[]:null
@@ -121,6 +121,7 @@ function composePlan(rows,p,quizOptions=null){
   const original=row.mode==='original'
   if(original&&!alternatives)return row.original
   const ai=aiPrintItem(row.p,asLocal(row.b),!!quizOptions?.showNumber)
+  row.ai=ai
   if(alternatives)alternatives.push(row.original?quizMeasureItem(original?ai:row.original):null)
   row.warning=ai.needsReview?(ai.reviewNote||'请核对题面'):''
   return original?row.original:ai
@@ -147,7 +148,7 @@ function mixInfo(rows){
  return n&&n!==rows.length?`混合打印 · 原题 ${n} 道 · AI ${rows.length-n} 道`:mixName(rows)+' · '+rows.length+' 道'
 }
 function mixNote(row){
- return row.mode==='ai'?row.warning||'':row.note
+ return reviewConfirmed(row)?'':reviewReason(row)
 }
 function mixSidebar(rows){
  const missing=rows.filter(r=>!r.original).length

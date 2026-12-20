@@ -375,7 +375,7 @@ function help(){
  ['trash','删除与恢复试卷','在「试卷管理」点「更多操作」中的「删除整卷」，核对卷名、页数和错题数后确认。扫描原件、附件、错题和关联记录都会保留，不会自动清理。需要找回时，点「历史已删除」，找到试卷并点「恢复整卷」。'],
  ['book','整理错题','点「完成校对」把本页清单收录到错题本，保存后留在校对页。需要看卷面时再点右上角的「预览」。在错题本中可以收藏、记错因、核对答案。'],
  ['date','让孩子重做','按复习计划看空白题，做完再看解析。选择是否掌握，系统会更新下次复习日期。'],
- ['quiz','打印练习卷','已关联 PDF 或图片的页面默认使用原卷原题，其他页使用 AI 整理。在智能组卷中可搜索题目，点题干定位预览，点预览也能找到左侧对应题目。在任意一侧切换原题和 AI，卷面只输出所选版本。点击「卷面设置」调整标题和留白。整卷预览中，在顶部切换「原卷原题」和「AI 整理」，右侧可以逐题选择。核对图表后，点「导出 PDF」保存到本机，或点「直接打印」选择打印机。']
+ ['quiz','打印练习卷','已关联 PDF 或图片的页面默认使用原卷原题，其他页使用 AI 整理。智能组卷中，点题干定位预览，点预览定位题卡。两侧都可以切换原题和 AI。打乱后点「更多操作 → 恢复初始顺序」可保留当前选题和题面。遇到提醒，点「核对题面」对照原图，核实后点「确认无误」，也可改用原题。点「已核对 → 重新提醒」可撤销确认。点击「卷面设置」调整标题和留白。最后点「导出 PDF」保存到本机，或点「直接打印」选择打印机。']
  ].map(([ic,note,body])=>`<div class="row"><span class="tile purple">${icon(ic,20)}</span><div><h4>${note}</h4><p>${body}</p></div></div>`).join('')}</div>`,btn('go:settings','系统设置')+btn('correct','校对错题','pencil','primary'))
 }
 
@@ -419,6 +419,8 @@ function action(act){
   case 'bookQuiz':quiz={...sheetDefaults(),keys:bookSelection().map(b=>b.key)};return go('quiz')
   case 'quizSettings':return openQuizSettings()
   case 'applyQuizSettings':return applyQuizSettings()
+  case 'restoreQuizOrder':return restoreQuizOrder()
+  case 'reviewQuiz':return reviewQuiz(Number(k))
   case 'toggleAll':
    quiz.keys=quiz.keys.length===checked().length?[]:$$('.quiz-pick [data-key]').map(t=>t.dataset.key)
    refreshQuiz();refreshQuizSources();break
@@ -431,7 +433,7 @@ function action(act){
     ;[quiz.keys[i],quiz.keys[j]]=[quiz.keys[j],quiz.keys[i]]
    }
    if(quiz.keys.join()===prev)quiz.keys.push(quiz.keys.shift())
-   refreshQuiz({reorder:true});toast('已打乱卷面顺序');break
+   refreshQuiz({reorder:true});toast('已打乱顺序，可在「更多操作」中恢复');break
   }
   case 'print':case 'pdfExport':if(quiz.keys.length)shitiPrint(a==='pdfExport');break
   case 'practice':practice(k);break

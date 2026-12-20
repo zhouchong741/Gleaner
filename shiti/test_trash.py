@@ -39,8 +39,8 @@ class DeletePaper(unittest.TestCase):
         ids = [self.first.name, self.second.name, self.other.name]
         self.data = dict(
             name='测试同学', space=48,
-            pages={i:dict(boxes=[dict(id='3', key=1, ok=True), dict(key=2, ok=True)],
-                          draft=[dict(id='4', key=3, ok=False)]) for i in ids},
+            pages={i:dict(boxes=[dict(id='3', key=1, x=0,y=0,w=20,h=30, ok=True), dict(key=2,x=30,y=40,w=50,h=60, ok=True)],
+                          draft=[dict(id='4', key=3,x=1,y=2,w=10,h=20, ok=False)]) for i in ids},
             notes={i+'/custom-2/30/40/50/60':dict(note='检查单位', star=True, next='2026-12-20') for i in ids},
             corrections={i+':3':dict(answer='8', explain='检查竖式') for i in ids})
         self.call('save', dict(rev=0, data=self.data))
@@ -203,6 +203,43 @@ class DeletePaper(unittest.TestCase):
         self.assertEqual(engine.get_root(partial.name), partial)
         self.assertEqual(image.read_bytes(), b'unfinished scan')
         self.assertEqual(len(self.call('library')['library']), 3)
+
+    def test_damaged_metadata_isolated_by_last_validated_group(self):
+        self.call('library')
+        page=self.second/'page.json'
+        page.write_bytes(b'{')
+        live=self.call('library')
+        self.assertEqual([p['id'] for p in live['issues']],[self.second.name])
+        self.assertEqual(engine.next_part(self.other.name),2)
+        engine.rename(self.other.name,'仍可编辑')
+        with self.assertRaises(ValueError):
+            engine.next_part(self.first.name)
+        with self.assertRaises(ValueError):
+            engine.rename(self.first.name,'不能改一半')
+        self.call('deletePaper',dict(rev=1,id=self.first.name,confirm=self.first.name),expected=400)
+        self.call('deletePaper',dict(rev=1,id=self.other.name,confirm=self.other.name))
+        self.call('restorePaper',dict(rev=2,group=self.other.name))
+        self.assertEqual(page.read_bytes(),b'{')
+        self.assertEqual(self.call('library')['data'],self.data)
+        page.unlink()
+        with self.assertRaises(ValueError):
+            engine.next_part(self.first.name)
+        self.assertEqual(engine.next_part(self.other.name),2)
+        (self.home/'.page-index.json').write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            engine.next_part(self.other.name)
+
+    def test_unrelated_damaged_selection_is_not_erased_by_save(self):
+        snapshot=engine.read(web.STATE)
+        entry=snapshot['data']['pages'][self.second.name]
+        entry['boxes'][0]=dict(key=1,id='3')
+        engine.write(web.STATE,snapshot)
+        new=self.call('library')['data']
+        new['name']='仍可保存'
+        self.call('save',dict(rev=1,data=new))
+        self.assertEqual(engine.read(web.STATE)['data']['pages'][self.second.name],entry)
+        del new['pages'][self.second.name]
+        self.call('save',dict(rev=2,data=new),expected=400)
 
     def test_restore_rejects_missing_replaced_or_mismatched_page_without_partial_commit(self):
         self.call('deletePaper', self.request)

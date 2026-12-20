@@ -25,9 +25,9 @@ function quizListPanel(){
    <button type="button" class="quiz-locate">
     <strong>${esc(name)}</strong><span class="quiz-summary" title="${esc(text)}">${esc(text)}</span>
     <span class="quiz-meta">${details.map(s=>`<span>${esc(s)}</span>`).join('')}</span>
-    <span class="quiz-message"></span>
    </button>
    <div class="quiz-choice"></div>
+   <div class="quiz-message"></div>
   </article>`
  }).join('')
  return `<section class="panel quiz-selection" aria-label="选择题目">
@@ -78,16 +78,32 @@ function filterQuizPicks(){
  }
  $('.quiz-no-match').hidden=!!total||!$('.quiz-group')
 }
+function restoreQuizOrder(){
+ // The underlying confirmed list follows exam, page and selection order.
+ // Rebuild the entire list too, including filtered and unchecked questions.
+ const selected=new Set(quiz.keys)
+ quiz.keys=checked().map(b=>b.key).filter(key=>selected.has(key))
+ refreshQuiz({reorder:'initial'})
+ const active=$('.quiz-pick.is-current')
+ if(active&&!active.hidden)revealQuizPick(active)
+ else $('.quiz-sidebar').scrollTop=0
+ toast('已恢复初始顺序，保留当前选题和题面')
+}
 function paintQuizList(reorder){
  const sidebar=$('.quiz-sidebar'),top=sidebar.scrollTop,focused=document.activeElement
  const nodes=$$('.quiz-selection .quiz-pick')
  const order=new Map(quizRows.map((row,i)=>[row.b.key,i]))
- const rank=node=>order.get(node.querySelector('input').dataset.key)??Infinity
+ const initial=new Map(checked().map((b,i)=>[b.key,i]))
+ const key=node=>node.querySelector('input').dataset.key
+ const rank=node=>order.get(key(node))??Infinity
  if(nodes.length&&(reorder||!$('.quiz-group'))){
   const selected=nodes.filter(node=>rank(node)!==Infinity)
-  if(reorder||selected.some((node,i)=>rank(node)!==i))nodes.sort((a,b)=>rank(a)-rank(b))
+  if(reorder==='initial')nodes.sort((a,b)=>initial.get(key(a))-initial.get(key(b)))
+  else if(reorder||selected.some((node,i)=>rank(node)!==i))nodes.sort((a,b)=>rank(a)-rank(b))
   groupQuizPicks(nodes)
  }
+ $('[data-do="restoreQuizOrder"]').disabled=nodes.every((node,i)=>initial.get(key(node))===i)
+ $('[data-do="shuffle"]').disabled=quizRows.length<2
  for(const node of nodes){
   const input=node.querySelector('input'),i=order.get(input.dataset.key),row=quizRows[i]
   input.checked=!!row
@@ -102,10 +118,9 @@ function paintQuizList(reorder){
    if(mode)choice.querySelector('[data-mode="'+mode+'"]')?.focus({preventScroll:true})
   }
   if(row)choice.querySelector('[data-mode="ai"]').title=typeInfo(row.p)
-  const message=node.querySelector('.quiz-message'),note=row?mixNote(row):''
-  // Both sources reserve the same space, even if just one needs a warning.
-  message.dataset.reserve=row?.warning||row?.note||''
-  if(message.textContent!==note)message.innerHTML=note?`<small class="mix-note" title="${esc(note)}">${esc(note)}</small>`:''
+  const message=node.querySelector('.quiz-message')
+  message.classList.toggle('reserved',!!(row?.warning||row?.note))
+  message.innerHTML=row?quizReviewMessage(row,i):''
  }
  const count=order.size,all=$('.quiz-bar [data-do="toggleAll"]')
  $('#quizSelected').innerHTML=`已选 <b>${count}</b> / ${nodes.length}`

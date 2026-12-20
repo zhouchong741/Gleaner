@@ -15,8 +15,8 @@ import threading
 import time
 
 from backup_repo import Repository
-import paper_history
 import page_health
+import archive_guard
 
 DELAY = 300
 RESTORE_ROOT = Path.home()/'Library/Application Support/拾题备份/恢复'
@@ -90,14 +90,11 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
     if archive.exists():
         state = _read(archive)
         data = state.get('data')
-        if (type(state.get('rev')) is not int or state['rev']<0 or not isinstance(data, dict)
-                or not isinstance(data.get('pages', {}), dict)):
-            raise RuntimeError(INVALID)
-        if any(not isinstance(data.get(k,{}),dict) for k in ('notes','corrections')):
-            raise RuntimeError(INVALID)
         try:
-            paper_history.hidden_ids(state)
-        except ValueError:
+            archive_guard.check(state)
+            if verify and any(page_health.invalid_records(data)):
+                raise ValueError
+        except page_health.BROKEN:
             raise RuntimeError(INVALID) from None
         # Unrecognized scans can have no entry in data.pages. Their original
         # directories are still required for a recoverable deletion history.
@@ -106,6 +103,7 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
             if not re.fullmatch('[0-9a-f]{20}', key) or not (folder/'papers'/key/'page.json').is_file():
                 raise RuntimeError(INVALID)
     checked = {}
+    corrections=archive_guard.corrections_by_page(data)
     for root in (folder/'papers').iterdir():
         if not root.is_dir():
             continue
@@ -129,6 +127,9 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
                 if meta['id'] in data.get('pages',{}) and not page_health.valid_selections(entry):
                     raise ValueError
                 info = page_health.verify_page(root,(previous or {}).get(meta['id']))
+                if (meta['stage']=='ready' and not page_health.valid_page_record(
+                        entry,info['height'],info['questions'],corrections[meta['id']])):
+                    raise ValueError
                 if info:
                     checked[meta['id']] = info
             except page_health.BROKEN as exc:
@@ -174,13 +175,19 @@ def transfer(state, ticket, repo):
                 # A missing archive can otherwise look like a valid empty library.
                 archive = _read(stage/'archive.json')
                 records = dict(rev=archive['rev'],**{
-                    k:len(archive['data'].get(k,{})) for k in ('pages','notes')})
-                if any(records[k]<n for k,n in result.get('records',{}).items()):
+                    k:len(archive['data'].get(k,{})) for k in archive_guard.FIELDS})
+                # These keys survive logical deletion and studyId migration.
+                # Equal counts alone cannot detect a lost or reassigned note.
+                keys={hashlib.sha256(json.dumps([field,k]).encode()).hexdigest()
+                      for field in archive_guard.FIELDS for k in archive['data'].get(field,{})}
+                if (any(records[k]<n for k,n in result.get('records',{}).items())
+                        or not keys.issuperset(result.get('recordKeys',[]))):
                     raise RuntimeError(ROLLBACK)
                 snapshot = repo.backup(stage)
                 if before != fingerprint(stage,verify=False):
                     raise RuntimeError(INVALID)
-                result.update(signature=task['signature'], last=snapshot, verified=verified, records=records)
+                result.update(signature=task['signature'], last=snapshot, verified=verified,
+                              records=records,recordKeys=sorted(keys))
                 try:
                     repo.retain(snapshot['id'])
                 except Exception:
@@ -218,6 +225,34 @@ def restore_copy(repo, snapshot_id, root):
             raise RuntimeError('恢复目录已存在，已停止本次恢复。')
         stage.rename(target)
     return dict(key=key, path=str(target), id=snapshot_id)
+
+
+def restore_history(folder, ident, root):
+    """Combine a local index with a private copy of the current paper files."""
+    raw=next((raw for item,raw in archive_guard.snapshots(folder) if item['id']==ident),None)
+    if raw is None:
+        raise ValueError('未找到可用的索引版本，请重新查看本机历史。')
+    if folder.resolve() in root.resolve().parents or folder.resolve()==root.resolve():
+        raise ValueError('恢复目录必须位于当前资料库以外。')
+    _safe_dir(root.parent)
+    _safe_dir(root)
+    key=secrets.token_hex(16)
+    target=root/key
+    with tempfile.TemporaryDirectory(dir=root,prefix='.restoring-') as work:
+        stage=Path(work)/'data'
+        stage.mkdir(mode=0o700)
+        (stage/'archive.json').write_bytes(raw)
+        for name in ('papers','废纸篓'):
+            source=folder/name
+            if source.is_symlink():
+                raise RuntimeError(INVALID)
+            if source.is_dir():
+                shutil.copytree(source,stage/name,symlinks=True)
+        fingerprint(stage)
+        if os.path.lexists(target):
+            raise RuntimeError('恢复目录已存在，请重试。')
+        stage.rename(target)
+    return dict(key=key,path=str(target))
 
 
 def unavailable():

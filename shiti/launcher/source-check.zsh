@@ -67,4 +67,9 @@ for i in 1...pdf.numberOfPages {
 }
 print("组卷导出和打印的 \(pdf.numberOfPages) 页内容一致")
 SWIFT
+  # Use the linked, disposable worksheet from the comparison test. Restart
+  # to check that the saved review can be found and undone in a new session.
+  export SHITI_QA_SCRIPT="$PWD/shiti/launcher/quiz-review-test.js"
+  "$target/Contents/MacOS/Shiti"
+  "$target/Contents/MacOS/Shiti"
 fi

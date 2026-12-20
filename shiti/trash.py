@@ -50,7 +50,7 @@ def delete_paper(state, snapshot, params):
     if (first['stage'] == 'new' or not re.fullmatch('[0-9a-f]{20}', group)
             or params.get('confirm') != group):
         raise ValueError('请先确认要删除的整份试卷。')
-    pages = [p for p in eng.catalog() if p['group'] == group]
+    pages = eng.catalog(group)
     visible = sorted(p['id'] for p in pages if p['stage'] != 'new')
     if 'ids' in params and sorted(params['ids']) != visible:
         raise ValueError('试卷页数已变化，请重新核对后再删除。')
@@ -98,5 +98,7 @@ def _commit(state, snapshot, deleted, count):
     paper_history.hidden_ids(updated)
     if not deleted:
         del updated['deleted']
+    updated.pop('lastSave',None)
     eng.write(state, updated)
+    eng.archive_guard.remember(state)
     return dict(rev=updated['rev'], count=count)

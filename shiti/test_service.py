@@ -74,6 +74,22 @@ class LocalLibrary(unittest.TestCase):
             time.sleep(.02)
         self.fail('Job did not return')
 
+    def test_save_replay_and_conflict_copy(self):
+        packet=dict(rev=0,operationId='a'*32,data=dict(pages={},corrections={},notes={},name='A'))
+        self.call('save',dict(packet,operationId='../'),expected=400)
+        self.assertEqual(self.call('save',packet),dict(rev=1))
+        committed=web.STATE.stat().st_ino
+        self.assertEqual(self.call('save',packet),dict(rev=1))
+        self.assertEqual(web.STATE.stat().st_ino,committed)
+        self.call('save',dict(packet,data=dict(packet['data'],name='B')),expected=409)
+        self.call('save',dict(packet,rev=1),expected=409)
+        self.call('save',dict(packet,rev=1,data=dict(packet['data'],name='C'),operationId='b'*32))
+        self.call('save',packet,expected=409)
+        copy=self.call('preserveEdits',packet)
+        self.assertEqual(engine.read(Path(copy['path']))['data'],packet['data'])
+        self.assertEqual(self.call('library')['data']['name'],'C')
+        self.assertEqual(len(self.call('localHistory')),2)
+
     def test_scanner_queries_are_authenticated_exclusive_and_read_only(self):
         item=dict(id='a'*64,name='模拟平板',transport='network')
         with patch.object(engine,'scanner_query',return_value=[item]) as query:
@@ -207,7 +223,7 @@ class LocalLibrary(unittest.TestCase):
             self.assertEqual([p['title'] for p in delta if not p.get('unchanged')],['改名'])
         engine.set_meta(root,title='已修改')
         self.call('layers',layers,expected=400)
-        saved=dict(pages={root.name:dict(boxes=[dict(id='1',key=1)],draft=None)},
+        saved=dict(pages={root.name:dict(boxes=[dict(id='1',key=1,x=1,y=2,w=30,h=20)],draft=None)},
                    notes={root.name+'/1':dict(note='保留')},corrections={})
         self.call('save',dict(rev=0,data=saved))
         (root/'deepseek/review.json').write_bytes(b'{')
