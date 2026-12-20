@@ -16,7 +16,10 @@ try{
  note.value='保留编辑状态'
  body.style.maxHeight='320px'
  body.scrollTop=55
- await pause(250)
+ // Wait for the first pop to finish even when WebKit delays its first frame.
+ const settled=()=>getComputedStyle(dialog).opacity==='1'&&!dialog.getAnimations().some(a=>a.playState==='running')
+ for(let i=0;i<100&&!settled();i++)await pause(20)
+ guard(settled(),'initial animation did not finish')
  const top=body.scrollTop,rect=frame.getBoundingClientRect()
  guard(top>0&&rect.height>0,'expected a scrolled detail')
  for(let i=0;i<60;i++){
@@ -29,7 +32,7 @@ try{
   guard(answer.open&&note===$('#note')&&note.value==='保留编辑状态','lost note or answer')
   guard(document.activeElement===button&&button.getAttribute('aria-pressed')==='true','lost focus or selection')
   guard(top===body.scrollTop&&rect.height===frame.getBoundingClientRect().height,'layout shifted')
-  guard(getComputedStyle(dialog).opacity==='1'&&!dialog.getAnimations().some(a=>a.playState==='running'),'replayed animation')
+  guard(settled(),'replayed animation')
   guard(layers.length===2&&layers.every(n=>n.isConnected),'remounted crop')
   const visible=layers.filter(n=>getComputedStyle(n).visibility==='visible')
   const expected=(blank?'#teacherSheet':'#markedSheet')+box.pid

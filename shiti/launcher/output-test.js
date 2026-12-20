@@ -27,6 +27,7 @@ try{
   const boxes=p.part===2?[]:draft(p).map(b=>({...b,ok:true}))
   Object.assign(state(p),{boxes,draft:null})
  }
+ invalidateSelections()
  save()
  const mappings=start.map(p=>({id:p.id,sha:p.body,number:p.part,half:'full',rotation:0}))
  await perform('linkPDF',{id:start[0].id,mappings},pdf)

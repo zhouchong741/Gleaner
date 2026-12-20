@@ -45,6 +45,7 @@ try{
   return requestLocal(op,...args)
  }
  for(const p of start)Object.assign(state(p),{boxes:draft(p).map(b=>({...b,ok:true})),draft:null})
+ invalidateSelections()
  save()
  await flush()
  const boxes=()=>JSON.stringify(examGroups()[0].map(p=>draft(p)))

@@ -89,6 +89,7 @@ try{
   const boxes=p.part===2?[]:draft(p).map(b=>({...b,ok:true}))
   Object.assign(state(p),{boxes,draft:null})
  }
+ invalidateSelections()
  save()
  await flush()
  const archive=async ()=>{

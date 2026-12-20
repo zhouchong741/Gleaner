@@ -1,13 +1,6 @@
 // Exam order is independent of the order in which scans reached the library.
-function examGroups(){
- const groups=new Map()
- for(const p of catalog){
-  if(!groups.has(p.group))groups.set(p.group,[])
-  groups.get(p.group).push(p)
- }
- return [...groups.values()].map(pages=>pages.sort((a,b)=>a.part-b.part))
-}
-const examPages=p=>p?catalog.filter(q=>q.group===p.group).sort((a,b)=>a.part-b.part):[]
+const examGroups=()=>pageIndex().exams
+const examPages=p=>pageIndex().byGroup.get(p?.group)||[]
 const inExam=()=>route==='papers'&&focus?.exam
 const examCount=pages=>pages.reduce((n,p)=>n+(state(p)?.boxes?.length||0),0)
 const examPending=pages=>pages.filter(p=>!p.questions)

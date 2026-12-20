@@ -26,6 +26,7 @@ try{
   return originalRequest(op,...args)
  }
  for(const p of start)Object.assign(state(p),{boxes:draft(p).map(b=>({...b,ok:true})),draft:null})
+ invalidateSelections()
  save()
  await flush()
  await practicePreview(start[0])

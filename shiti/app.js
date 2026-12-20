@@ -49,10 +49,10 @@ const dateLabel=d=>new Date(d+'T12:00:00').toLocaleDateString('zh-CN',{month:'lo
 let route='home',focus=null,blank=false,timer,filter='全部',search='',topic='全部',clean=false,quiz=null,study=null,practiceFilter='待复习',dialogKey=null
 
 const record=b=>data.notes[code(b)]||{}
-const update=(b,p)=>{data.notes[code(b)]={...record(b),...p};save()}
+const update=updateStudy
 const mastery=b=>!!record(b).learned
-const mastered=()=>checked().filter(mastery)
-const due=()=>checked().filter(b=>!mastery(b)&&(!record(b).date||record(b).date<=today()))
+const mastered=()=>reviewIndex().mastered
+const due=()=>reviewIndex().due
 const status=b=>!b.ok?'待确认':mastery(b)?'已掌握':record(b).date>today()?'已安排':'待复习'
 const stateTag=b=>tag(status(b),!b.ok?'orange':mastery(b)?'green':'purple')
 const sheetDefaults=()=>({title:'错题重练',space:data.space,answers:data.answers,showNumber:data.showNumber,name:data.name==='同学'?'':data.name,date:today()})
@@ -153,11 +153,7 @@ function metrics(){
 }
 const head=(title,act='',text='查看全部')=>`<div class="head"><h3>${title}</h3>${act?link(act,text):''}</div>`
 
-function groups(){
- const g=Object.create(null)
- data.boxes.forEach(b=>{const t=meta(b).topic;g[t]=(g[t]||0)+1})
- return Object.entries(g).sort((a,b)=>b[1]-a[1])
-}
+const groups=()=>selections().topics
 const topicColors=['#7966ee','#36b6a6','#f6ac44','#6898f4','#ef8097','#a38ad5','#89c264','#df8958','#48aecf','#c676bd','#6388a7','#c0a24f']
 const topicColor=i=>topicColors[i]||`hsl(${(i*137.508)%360} 52% 61%)`
 const topicAction=name=>'topic:'+esc(encodeURIComponent(name))
@@ -218,13 +214,20 @@ function book(){
  <select id="topic" aria-label="知识点">${opt('全部','全部知识点',topic)+groups().map(([t])=>opt(t,esc(t),topic)).join('')}</select></div></section>
  <div id="books">${bookCards(list)}</div>`
 }
-function match(text,q){const norm=t=>t.normalize('NFKC').replaceAll('－','-').replaceAll('−','-').replace(/\s/g,'').toLowerCase();return norm(text).includes(norm(q))}
+const searchText=t=>t.normalize('NFKC').replaceAll('－','-').replaceAll('−','-').replace(/\s/g,'').toLowerCase()
+function match(text,q){return searchText(text).includes(searchText(q))}
 function bookSelection(){
- const list=data.boxes.filter(b=>{
-  const m=meta(b)
-  return (topic==='全部'||m.topic===topic)&&(filter==='全部'||filter===status(b)||(filter==='已收藏'&&record(b).star))&&match([b.id,m.title,pageName(pageFor(b)),pageFor(b).subject,m.keywords,m.topic,m.instruction,record(b).note].join(' '),search)
+ const index=selections(),query=searchText(search)
+ const list=topic==='全部'?index.boxes:index.byTopic.get(topic)||[]
+ return list.filter(b=>{
+  if(filter!=='全部'&&filter!==status(b)&&!(filter==='已收藏'&&record(b).star))return false
+  if(!query)return true
+  if(!index.searchText.has(b.key)){
+   const m=meta(b),p=pageFor(b)
+   index.searchText.set(b.key,searchText([b.id,m.title,pageName(p),p.subject,m.keywords,m.topic,m.instruction,record(b).note].join(' ')))
+  }
+  return index.searchText.get(b.key).includes(query)
  })
- return list
 }
 function printBook(pdf){
  const list=bookSelection()
@@ -542,6 +545,7 @@ function saveText(){
  const lines=$$('.fix-fields input').map(el=>el.value)
  if(lines.some(t=>!t.trim()))return toast('请补全空白题面')
  data.corrections[current.id+':'+id]={lines,answer:$('#fixAnswer').value.trim(),explain:$('#fixNotes').value.trim()}
+ selections().searchText.clear()
  save()
  applyCorrections(document)
  if(route==='spark'){

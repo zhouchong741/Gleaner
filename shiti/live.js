@@ -24,18 +24,18 @@ async function request(path,params,file){
 let catalog=[],deletedPapers=[],current=null,rev=0,data,uid=0,busy=false,scanForm,scanPage
 let saving=null,dirty=false,saveTimer=null
 let pageIssues=[]
-const paperCount=()=>new Set(catalog.map(p=>p.group)).size
+const paperCount=()=>pageIndex().byGroup.size
 const pageName=p=>p.title+' · 第 '+p.part+' 页'
-const findPage=id=>catalog.find(p=>p.id===id)
-const ready=()=>examGroups().flat().filter(p=>p.questions)
+const findPage=id=>pageIndex().pages.get(id)
+const ready=()=>pageIndex().ready
 const pageFor=b=>findPage(b.pid)||current
-const get=k=>data.boxes.find(b=>b.key===k)
+const get=k=>selections().byKey.get(k)
 const checked=()=>data.boxes
 const state=p=>data.pages[p.id]
 const draft=p=>state(p).draft??state(p).boxes
 const pending=()=>ready().flatMap(p=>draft(p).filter(b=>!b.ok))
 const hasDraft=()=>ready().some(p=>state(p).draft!=null)
-const findQ=(id,pid)=>(findPage(pid)||current)?.questions?.find(q=>q.id===id)
+const findQ=(id,pid)=>pageIndex().questions.get(pid??current?.id)?.get(id)
 // A linked page defaults to its original, including attachments from older libraries.
 // A manual AI choice applies only to that particular version of the attachment.
 const selectedTeacher=p=>!!p.teacher&&state(p)?.aiVersion!==p.teacher.version
@@ -98,7 +98,7 @@ function loadLibrary(payload){
   upgradeSelections(p.id,state(p),data.notes)
   p.questions.forEach(q=>q.pid=p.id)
  }
- Object.defineProperty(data,'boxes',{get(){return ready().flatMap(p=>state(p).boxes.map(b=>({...b,pid:p.id,localKey:b.key,key:p.id+'.'+b.key})))}})
+ Object.defineProperty(data,'boxes',{get:()=>selections().boxes})
  current=findPage(current?.id)||ready().find(p=>state(p).draft)||catalog[0]||null
  if(!$('#art'))$('#defs').innerHTML='<defs id="art"></defs>'
  const keep=new Set(catalog)
@@ -257,11 +257,13 @@ async function paperCommit(bs,partial=false){
  try{
   if(partial||st.draft!=null||JSON.stringify(accepted)!==JSON.stringify(st.boxes)){
    Object.assign(st,{boxes:clone(accepted),draft:partial?clone(bs):null})
+   invalidateSelections()
    save()
   }
   await flush()
  }catch(e){
   Object.assign(st,before)
+  invalidateSelections()
   return showError(e)
  }finally{
   frame.inert=false

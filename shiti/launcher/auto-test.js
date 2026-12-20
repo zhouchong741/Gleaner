@@ -28,6 +28,7 @@ try{
   p.stage='prepared'
   delete p.questions
  }
+ catalog=catalog.slice() // Reindex the synthetic stage changes.
  const checkConsent=async (batch,p)=>{
   if(batch){
    openExam(p,{view:'扫描原卷'})

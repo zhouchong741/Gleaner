@@ -196,9 +196,10 @@ async function sourceDecision(action,id){
     st.originalRun=page
    }
   }
+  invalidateSelections()
   save()
   await flush()
- }catch(e){data.pages=before;throw e}
+ }catch(e){data.pages=before;invalidateSelections();throw e}
  for(const page of result.pages){
   const q=findPage(page.id)
   for(const b of draft(q))printChoices.set(printIdentity(q,b),undo&&!selectedTeacher(q)?'ai':'original')

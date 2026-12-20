@@ -68,9 +68,11 @@ try{
  await pause(100)
  check(outer.hasAttribute('data-scrolling')&&!inner.hasAttribute('data-scrolling'),'isolated vertical scroll')
  inner.scrollLeft=100
- await shot('scroll-active')
+ // Snapshot I/O can outlast the 850 ms scroll indicator. Observe it first.
+ for(let n=0;n<50&&!inner.hasAttribute('data-scrolling');n++)await pause(20)
  check(inner.hasAttribute('data-scrolling')&&inner.scrollLeft===100,'horizontal scroll')
- await pause(450)
+ desktopSend('snapshot',{name:'scroll-active'})
+ await pause(1050)
  check(!outer.querySelector('[data-scrolling]')&&!outer.hasAttribute('data-scrolling'),'idle scrollbars')
  check(outer.clientWidth===width&&inner.clientHeight===height,'scrollbar layout shift')
  await shot('scroll-idle')
@@ -92,6 +94,7 @@ try{
   first.questions.push(q)
   state(first).boxes.push({...q,ok:true,key:j+1})
  }
+ catalog=catalog.slice() // Synthetic page data was edited outside the normal reload path.
  desktopCommand('chart')
  check(rows().length===17&&$$('.knowledge').length===17,'long topic list')
  checkWidth()

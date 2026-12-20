@@ -116,6 +116,7 @@ try{
   jobs.push({pdf,items:figures(template.content),html:signature(template.content)})
  }
  for(const p of start)Object.assign(state(p),{boxes:draft(p).map(b=>({...b,ok:true})),draft:null})
+ invalidateSelections()
  save()
  await flush()
  await openQuiz()
