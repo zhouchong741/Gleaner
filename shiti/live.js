@@ -34,7 +34,6 @@ const state=p=>data.pages[p.id]
 const draft=p=>state(p).draft??state(p).boxes
 const pending=()=>ready().flatMap(p=>draft(p).filter(b=>!b.ok))
 const hasDraft=()=>ready().some(p=>state(p).draft!=null)
-const code=b=>b.pid+'/'+(b.id&&!data.boxes.some(o=>o.pid===b.pid&&o.id===b.id&&o.localKey<b.localKey)?b.id:'custom-'+[b.localKey,b.x,b.y,b.w,b.h].join('/'))
 const findQ=(id,pid)=>(findPage(pid)||current)?.questions?.find(q=>q.id===id)
 // A linked page defaults to its original, including attachments from older libraries.
 // A manual AI choice applies only to that particular version of the attachment.
@@ -90,6 +89,7 @@ function loadLibrary(payload){
  if(!data.spaceChosen&&data.space===60)data.space=0
  for(const p of ready()){
   if(!state(p)||state(p).preparing)data.pages[p.id]={...initialPage(p),teacher:state(p)?.teacher||null,aiVersion:state(p)?.aiVersion}
+  upgradeSelections(p.id,state(p),data.notes)
   p.questions.forEach(q=>q.pid=p.id)
  }
  Object.defineProperty(data,'boxes',{get(){return ready().flatMap(p=>state(p).boxes.map(b=>({...b,pid:p.id,localKey:b.key,key:p.id+'.'+b.key})))}})
@@ -195,12 +195,14 @@ function paperSource(useTeacher){
 }
 function paperDraft(bs){
  const st=state(current)
+ identifySelections(bs,draft(current))
  st.draft=JSON.stringify(bs)===JSON.stringify(st.boxes)?null:clone(bs)
  save();nav();refreshProofActions()
 }
 async function paperCommit(bs,partial=false){
  if(busy||route!=='spark')return
  const p=current,st=state(p),frame=$('#editor')
+ identifySelections(bs,draft(p))
  const accepted=partial?bs.filter(b=>b.ok):bs
  const before={boxes:st.boxes,draft:st.draft}
  busy=true

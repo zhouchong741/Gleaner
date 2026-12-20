@@ -232,6 +232,7 @@ $('#savePdf').onclick=()=>desktopOutput(true);
     js = _bridge.START.replace('let boxes = session.boxes == null ? initial()', _VALIDATE+"""
 // Assign the original keys once so restoring a box also restores its match.
 const detected=initial();
+parent.identifySelections(detected,invalidDraft?[]:session.boxes||[]);
 const byKey=new Map(detected.map(b=>[b.key,b]));
 function changedSelection(){
   return boxes.length!==detected.length||boxes.some(b=>{
@@ -240,6 +241,10 @@ function changedSelection(){
   });
 }
 let boxes = session.boxes == null || invalidDraft ? structuredClone(detected)""")
+    # Persist fresh IDs inside editor undo snapshots too. Original detected
+    # keys survive reset and manually redrawn boxes keep their own identity.
+    js = js.replace('const next = JSON.stringify(boxes);',
+                    'parent.identifySelections(boxes); const next = JSON.stringify(boxes);')
     patch('noticeTimer,boxes=initial();', 'noticeTimer;\n' + js)
     patch('function refresh(){','function refresh(){\n  saveDraft();\n  $("#reset").hidden=!changedSelection();')
     # Reset only this page's selection, preserving zoom, source, layout and undo.
