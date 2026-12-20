@@ -48,7 +48,7 @@ def webapp():
     def content(file):return file.read_text(encoding='utf-8')
     styles='\n'.join(content(f) for f in [demo/'design.css',demo/'scrollbars.css',demo/'print.css',HERE/'live.css',HERE/'exam.css',HERE/'sources.css',HERE/'practice.css',HERE/'mix.css',HERE/'quiz-view.css',HERE/'quiz-list.css',HERE/'more.css'])
     desktop=[f for f in (HERE/'print-native.js',HERE/'desktop.js') if f.is_file()]
-    scripts='\n;\n'.join(content(f) for f in [demo/'scrollbars.js',demo/'print.js',demo/'picker.js',*desktop,HERE/'app.js',HERE/'exam.js',HERE/'sources.js',HERE/'original-print.js',HERE/'source-review.js',HERE/'practice.js',HERE/'ai-print.js',HERE/'mix.js',HERE/'quiz-list.js',HERE/'quiz-view.js',HERE/'more.js',HERE/'backup.js',HERE/'live.js'])
+    scripts='\n;\n'.join(content(f) for f in [demo/'scrollbars.js',demo/'print.js',demo/'picker.js',*desktop,HERE/'app.js',HERE/'exam.js',HERE/'sources.js',HERE/'original-print.js',HERE/'source-review.js',HERE/'practice.js',HERE/'ai-print.js',HERE/'typeset.js',HERE/'mix.js',HERE/'quiz-list.js',HERE/'quiz-view.js',HERE/'more.js',HERE/'backup.js',HERE/'live.js'])
     return content(HERE/'shell.html').replace('@STYLE@',styles).replace('@ART@',content(demo/'hero.svg')).replace('@CODE@',scripts)
 
 def archive():
@@ -260,6 +260,21 @@ class Handler(BaseHTTPRequestHandler):
                     if job:job=job.copy()
                 if job:return self.send(job)
             if op=='editor' and len(parts)==3:return self.send({'html':eng.editor_doc(parts[2])[0]})
+            if op=='typeset' and len(parts)==3:
+                import print_layout
+                ident=parts[2]
+                with MUTEX:
+                    root=eng.get_root(ident)
+                    meta=read(root/'page.json')
+                    if meta['stage']!='ready':raise ValueError('请先识别试卷。')
+                    saved=archive().get('data',{}).get('pages',{}).get(ident,{})
+                    boxes=saved.get('draft')
+                    if boxes is None:boxes=saved.get('boxes',[])
+                result=print_layout.layout(root,meta,boxes)
+                with MUTEX:
+                    if read(eng.get_root(ident)/'page.json')!=meta:
+                        raise Conflict('试卷已更新，请重新打开。')
+                return self.send(result)
             if op=='file' and len(parts)==4:
                 root=eng.get_root(parts[2])
                 name=parts[3]

@@ -473,7 +473,10 @@ function fields(sheet,id){
 }
 
 function fillSheet(sheet,id,lines){
- fields(sheet,id).forEach((node,i)=>node.textContent=lines[i])
+ const fresh=correctedSheet(current)
+ fields(fresh,id).forEach((node,i)=>node.textContent=lines[i])
+ displayTypography(fresh,current)
+ sheet.replaceChildren(...fresh.childNodes)
 }
 
 function editText(id,reset=false){
@@ -481,7 +484,7 @@ function editText(id,reset=false){
  if(!b)return
  editingId=id
  const shown=!reset&&data.corrections[current.id+':'+id]||defaults(id)
- const preview=$('#blankSheet'+current.id).cloneNode(true)
+ const preview=correctedSheet(current)
  preview.id='workSheet'
  fillSheet(preview,id,shown.lines)
  $('#workSheet')?.remove()
@@ -494,7 +497,12 @@ function editText(id,reset=false){
  <div class="fix-fields">${shown.lines.map((line,i)=>`<input aria-label="题面第 ${i+1} 项" value="${esc(line)}" maxlength="2000" ${line.length>10?'class="line"':''}>`).join('')}</div>
  <label class="control">参考答案<input id="fixAnswer" value="${esc(shown.answer)}" maxlength="2000"></label>
  <label class="control">解题思路<textarea id="fixNotes" rows="2" maxlength="2000">${esc(shown.explain)}</textarea></label>`,btn('resetText','还原原题','reset','flat')+'<div class="grow"></div>'+btn('close','取消')+btn('saveText','保存校正','tick','primary'),'large fix')
- $('.fix-fields').addEventListener('input',()=>fillSheet(preview,id,$$('.fix-fields input').map(el=>el.value)))
+ const page=current,form=$('.fix-fields')
+ const update=()=>fillSheet(preview,id,Array.from(form.querySelectorAll('input'),el=>el.value))
+ form.addEventListener('input',update)
+ prepareTypography(page)?.then(()=>{
+  if(current===page&&form.isConnected&&preview.isConnected)update()
+ })
 }
 function saveText(){
  const id=editingId

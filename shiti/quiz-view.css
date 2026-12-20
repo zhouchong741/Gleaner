@@ -53,6 +53,8 @@
 .quiz-settings .control{display:flex;flex-direction:column;gap:7px;margin:0 0 12px}
 .quiz-settings .control input{width:100%}
 .quiz-settings .settings-row{gap:15px}
+.quiz-font-info{display:flex;flex-wrap:wrap;gap:4px 12px;background:#f5f5fc;padding:11px 13px;border-radius:9px;font-size:13px;line-height:1.6;color:#515975}
+.quiz-font-info b{font-weight:550;color:var(--text)}
 @container quiz-workspace (max-width:1280px){
  .quiz-toolbar:has(.quiz-inline) .mix-stat{display:none}
 }
@@ -94,6 +96,9 @@
 }
 @container quiz-workspace (max-width:620px){
  .quiz-dock .quiz-inline>span{display:none}
+ .quiz-toolbar{gap:4px;padding-inline:6px}
+ .quiz-toolbar .quiz-tools #quizFit{width:34px}
+ #quizPage{width:36px}
 }
 @media(max-height:710px){
  #view.quiz>.content{padding:12px 0;gap:12px}

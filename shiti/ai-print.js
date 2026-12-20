@@ -19,7 +19,7 @@ function aiPrintLayer(sheet,svg){
 function aiPrintWarning(q,box,svg){
  if(!svg)return '手动选区未匹配到独立题面，请检查是否有遗漏或空白。'
  const lines=Array.from(svg.querySelectorAll('text')).filter(t=>!t.closest('.origNum')).map(t=>t.textContent.trim())
- const text=[q.instruction,...lines].join(' ')
+ const text=[q.instruction,lines.join('')].join(' ')
  const figures=svg.querySelector('image,rect,path,circle,line,ellipse')
  if(!figures&&!lines.some(Boolean))return '题面缺少内容，请核对原卷。'
  if(/配图|图形|插图|面额|图示|图表/.test(q.doubt||''))return '识别时未能确认图中信息，请核对原卷。'
@@ -52,7 +52,8 @@ function aiPrintItem(page,box,showNumber=false){
  // ones print the complete independent question, including its table.
  if(question){
   const {x,y,w,h}=question
-  Object.assign(item,{x,y,w,h})
+  const height=h*(Number(svg.dataset.heightRatio)||1)
+  Object.assign(item,{x,y:Math.max(0,y+h-height),w,h:height})
   delete item.poly
  }
  return item

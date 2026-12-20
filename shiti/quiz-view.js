@@ -28,8 +28,12 @@ function builder(){
 }
 
 function openQuizSettings(){
+ const currentKey=$('.quiz-layout').dataset.current
+ const index=quizRows.findIndex(row=>row.b.key===currentKey)
+ const faces=index<0?'按原卷自动匹配中文和数字字体':'第 '+(index+1)+' 题 · '+typeInfo(quizRows[index].p)
  modal('卷面设置',`<label class="control"><span>练习卷标题</span>
-  <input type="text" id="quizTitle" value="${esc(quiz.title)}" maxlength="28"></label>${formatControls(quiz)}`,
+  <input type="text" id="quizTitle" value="${esc(quiz.title)}" maxlength="28"></label>${formatControls(quiz)}
+  <div class="quiz-font-info"><b>AI 整理 · 字体自动匹配</b><span>${esc(faces)}</span></div>`,
   btn('close','取消')+btn('applyQuizSettings','应用设置','','primary'),'small quiz-settings')
 }
 function applyQuizSettings(){
@@ -86,6 +90,7 @@ function placeQuizControls(){
    el.dataset.mixIndex=index
    const move=right-left<128||box.unit<.64||right>frame.right||right-116<frame.left
    el.innerHTML=mixSwitch(row.mode,!!row.original,index,move?'':'preview')
+   el.querySelector('[data-mode="ai"]').title=typeInfo(row.p)
    if(move){
     const title=document.createElement('span')
     title.textContent='第 '+(index+1)+' 题'

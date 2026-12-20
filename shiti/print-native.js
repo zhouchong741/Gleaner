@@ -36,6 +36,7 @@ async function shitiPreparePrint(boxes,options,pdf){
   // Embed only referenced teacher pages. Authenticated URLs never leave this window.
   for(const layer of layers.values()){
    for(const img of layer.querySelectorAll('image')){
+    if(img.hasAttribute('data-ai-figure')&&knownFigure(img.getAttribute('href')))continue
     const src=new URL(img.getAttribute('href'),location.href)
     if(src.origin!==location.origin || !src.pathname.endsWith('/aligned.png'))throw Error('教师卷地址无效。')
     const response=await fetch(src,{cache:'no-store'})

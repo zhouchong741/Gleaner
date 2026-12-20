@@ -86,17 +86,7 @@ function defaults(id){
  return {lines:fields(current.original,id).map(n=>n.textContent),answer:q.answer,explain:q.explain}
 }
 function applyCorrections(doc){
- for(const p of doc===document?ready():[current]){
-  const sheets=doc===document?[$('#blankSheet'+p.id),$('#unnumbered'+p.id)]:[doc.querySelector('#blankSheet')]
-  p.questions.forEach(({id},i)=>{
-   const fix=data.corrections[p.id+':'+id]
-   if(fix)for(const sheet of sheets){
-    const svg=sheet?.querySelectorAll(':scope > svg')[i]
-    if(!svg)continue
-    Array.from(svg.querySelectorAll('text')).filter(t=>!t.closest('.origNum')).forEach((n,j)=>n.textContent=fix.lines[j]??n.textContent)
-   }
-  })
- }
+ for(const p of doc===document?ready():[current])applyPageText(doc,p)
 }
 function crop(b,clean=false,hide=false,target=null){
  const p=pageFor(b)
@@ -104,6 +94,7 @@ function crop(b,clean=false,hide=false,target=null){
   const match=autoItem(autoReport(p),asLocal(b))
   if(match?.matched)b=match
  }
+ if(clean&&!target&&!b.printLayer&&!selectedTeacher(p))prepareTypography(p)
  const id='clip'+ ++uid
  const shape=b.poly?`<polygon points="${b.poly.map(([u,v])=>[b.x+b.w*u,b.y+b.h*v].join(',')).join(' ')}"/>`:`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}"/>`
  const layer=target||(clean&&b.printLayer)||(!clean?'markedSheet':selectedTeacher(p)?'teacherSheet':hide?'unnumbered':'blankSheet')+p.id
@@ -144,7 +135,7 @@ function openEditor(id,first=false){
 }
 async function mountEditor(frame,id){
  let r
- try{r=await request('editor/'+id)}
+ try{[r]=await Promise.all([request('editor/'+id),prepareTypography(current)])}
  catch(error){if(frame.isConnected&&current?.id===id)throw error;return}
  if(!frame.isConnected||current?.id!==id)return
  frame.srcdoc=r.html

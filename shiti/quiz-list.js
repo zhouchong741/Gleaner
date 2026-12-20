@@ -2,7 +2,7 @@
 // neighbouring instructions, answers and review notes on the page.
 function quizSummary(svg,question){
  if(!question)return '手动圈选的题目，请在右侧查看题面'
- const lines=svg?Array.from(svg.querySelectorAll('text,circle'),node=>node.localName==='circle'?'○':node.textContent):[]
+ const lines=svg?Array.from(svg.querySelectorAll('text,circle')).filter(n=>!n.closest('.origNum')).map(node=>node.localName==='circle'?'○':node.textContent):[]
  return lines.join(' ').replace(/\s+/g,' ').trim()||question.instruction||'请在右侧查看题面'
 }
 const quizQuery=text=>text.normalize('NFKC').toLowerCase().replace(/\s+/g,'')
@@ -10,7 +10,7 @@ function quizListPanel(){
  const drawings=new Map()
  const cards=checked().map(b=>{
   const p=pageFor(b),index=p.questions.findIndex(q=>q.id===b.id),question=p.questions[index]
-  if(!drawings.has(p.id))drawings.set(p.id,document.getElementById('unnumbered'+p.id)?.querySelectorAll(':scope > svg'))
+  if(!drawings.has(p.id))drawings.set(p.id,correctedSheet(p).querySelectorAll(':scope > svg'))
   const text=quizSummary(drawings.get(p.id)?.[index],question)
   const name=question?.topic||question?.title||'人工圈选'
   const number=!question?(b.poly?'自由选区':'矩形选区'):
@@ -98,6 +98,7 @@ function paintQuizList(reorder){
    choice.dataset.stamp=stamp
    if(mode)choice.querySelector('[data-mode="'+mode+'"]')?.focus({preventScroll:true})
   }
+  if(row)choice.querySelector('[data-mode="ai"]').title=typeInfo(row.p)
   const message=node.querySelector('.quiz-message'),note=row?mixNote(row):''
   // Both sources reserve the same space, even if just one needs a warning.
   message.dataset.reserve=row?.warning||row?.note||''

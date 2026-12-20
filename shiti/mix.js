@@ -36,6 +36,10 @@ function cachePrintMatches(result){
 // model. An old response must not override a new crop or a new PDF.
 function prepareSources(pages){
  const jobs=new Set(),groups=new Map()
+ for(const p of new Set(pages)){
+  const pending=prepareTypography(p)
+  if(pending)jobs.add(pending)
+ }
  for(const p of comparable([...new Set(pages)])){
   const stamp=printStamp(p),entry=printMatches.get(p.id)
   if(entry?.stamp===stamp){
@@ -170,7 +174,17 @@ function openMixedPreview(p,boxes,{tools,actions,notice='',details='',single=fal
   tools+'<span class="output-info"></span>'+actions,(source?'source-report ':'')+'practice-preview mixed-preview')
  const el=$('.mixed-preview')
  livePreviews.set(el,context)
+ // A saved match can open this dialog before any exercise has been previewed.
+ const pending=[...new Set(context.rows.map(r=>r.p))].map(prepareTypography).filter(Boolean)
+ context.loading=pending.length>0
  drawMixed(el)
+ if(context.loading){
+  return Promise.all(pending).then(()=>{
+   if(!el.isConnected)return
+   context.loading=false
+   drawMixed(el)
+  })
+ }
 }
 function drawMixed(el,index){
  const ctx=livePreviews.get(el),{rows,p,single}=ctx
@@ -187,7 +201,8 @@ function drawMixed(el,index){
  paper.innerHTML=printMarkup(ctx.plan.boxes,ctx.plan.options)
  const pages=paper.querySelectorAll('.sheet-page').length
  el.querySelector('.output-info').textContent=(single?'本页 · ':'')+'共 '+rows.length+' 题 · A4 '+pages+' 页'
- for(const b of el.querySelectorAll('.modfoot .output-pdf,.modfoot .output-print'))b.disabled=!rows.length
+ if(ctx.loading)el.querySelector('.output-info').textContent='正在匹配原卷排版…'
+ for(const b of el.querySelectorAll('.modfoot .output-pdf,.modfoot .output-print'))b.disabled=!rows.length||!!ctx.loading
  body.scrollTop=before
  if(index!=null)locateMix(el,index)
 }
@@ -205,7 +220,7 @@ function locateMix(el,index){
 }
 function previewOutput(pdf){
  const preview=livePreviews.get($('.mixed-preview'))
- if(preview?.plan)return outputPlan(preview.plan,pdf)
+ if(preview?.plan&&!preview.loading)return outputPlan(preview.plan,pdf)
 }
 function changeMix(rows,mode,index){
  $('#toast').classList.remove('on')

@@ -163,8 +163,9 @@ function showSourceReport(result){
  <div class="original-grid">${cards}</div></div>`
  const boxes=examPages(p).flatMap(q=>(result.pages.some(r=>r.id===q.id)?draft(q):confirmedFor(q)).map(b=>({...b,pid:q.id})))
  const notice=boxes.some(b=>!b.ok)?'<p class="practice-warning">本次匹配包含尚未确认的选题，请核对后打印。</p>':''
- openMixedPreview(p,boxes,{tools:menu,notice,details,actions:outputButtons('exportSource:'+p.id,'printSource:'+p.id)})
+ const pending=openMixedPreview(p,boxes,{tools:menu,notice,details,actions:outputButtons('exportSource:'+p.id,'printSource:'+p.id)})
  updateScopeLabels()
+ return pending
 }
 async function sourceDecision(action,id){
  const p=findPage(id),result=originalRuns.get(p.group)
