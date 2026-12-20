@@ -172,7 +172,7 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
     [self.spinner startAnimation:nil];
     [self show:nil];
 }
-// Keep the device list current after the first explicit search. This browser
+// Keep the device list current after initial discovery. This browser
 // only observes arrivals and departures. The capture worker owns all sessions.
 - (void)watchScanners {
 #ifdef SHITI_QA
@@ -515,7 +515,11 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
     if([name isEqual:@"ready"] && !self.closing){
         self.ready=YES;
         [self.web.window makeFirstResponder:self.web];
+        // Home has rendered. Discovery and the driver session must never gate ready.
+        BOOL autoCheck=YES;
 #ifdef SHITI_QA
+        // Hardware is opt-in. Offline tests invoke the same startup hook with mocks.
+        autoCheck=NSProcessInfo.processInfo.environment[@"SHITI_QA_WATCH_SCANNERS"]!=nil;
         [self runTest];
 #else
         // Only commit a selected path once boot() has actually read its library.
@@ -525,7 +529,8 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
             self.pendingHome=NO;
         }
 #endif
-        [self.web callAsyncJavaScript:@"shitiStorageReady(path);return true" arguments:@{@"path":self.dataHome}
+        [self.web callAsyncJavaScript:@"shitiStorageReady(path);if(autoCheck)startScannerMonitoring();return true"
+            arguments:@{@"path":self.dataHome,@"autoCheck":@(autoCheck)}
             inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
     }else if([name isEqual:@"watchScanners"] && self.ready && !self.closing){
         [self watchScanners];

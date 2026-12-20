@@ -73,6 +73,7 @@ try{
  await scannerTest
  check(probes===1&&!scans.length&&$('.test-result').textContent.includes('240 dpi'),'check without scan')
  dot('connected','successful check')
+ startScannerMonitoring() // The existing manual result must also satisfy startup.
  nav()
  dot('connected','redraw after success')
  // Advance the clock across the discovery deadline without waiting 30 seconds.
@@ -116,22 +117,21 @@ try{
  window.shitiScannerChanged(network,false)
  dot('idle','checked device removed')
  window.shitiScannerChanged(network,true)
- dot('available','reconnected device needs a new test')
- hit('#testScanner')
+ dot('pending','automatic check on reconnect')
+ const oldCheck=scannerTest
  window.shitiScannerChanged(network,false)
  window.shitiScannerChanged(network,true)
- await scannerTest
- dot('available','ignore late result after reconnect')
- hit('#testScanner')
+ await oldCheck
+ check(scannerTest&&scannerTest!==oldCheck,'deferred check of new connection')
  await scannerTest
  dot('connected','tested after reconnect')
+ const previousProbes=probes
  hit('#refreshScanners')
  window.shitiScannerChanged(network,false)
  window.shitiScannerChanged(network,true)
  await scannerSearch
- dot('available','reconnection during refresh invalidated the old check')
- hit('#testScanner')
  await scannerTest
+ check(probes===previousProbes+1,'one check after reconnect during refresh')
  dot('connected','retested after refresh')
  hit('.modfoot [data-do="close"]')
  $('#paperName').value='保留卷名'
@@ -150,7 +150,9 @@ try{
  dot('idle','saved device offline with another device available')
  devices=[usb,network]
  await refreshScanners(true)
- dot('available','rediscovery after absence requires a new check')
+ await scannerTest
+ check(probes===previousProbes+2,'rediscovery after absence checks once')
+ dot('connected','rediscovery after absence')
  devices=[usb]
  await refreshScanners(true)
  await perform('scan',scanForm)

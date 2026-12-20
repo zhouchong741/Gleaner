@@ -463,6 +463,8 @@ function about(){
 let scannerList=null,scannerSearch=null,scannerError='',scannerLastSearch=0
 const scannerSearchCacheMs=30000
 let scannerTest=null,scannerResult=null,scannerFailureTimer=null
+let scannerAuto=null,scanInProgress=false
+const scannerChanges=new Map()
 const connectionName=d=>({usb:'USB',network:'局域网',local:'本机'})[d.transport]
 function selectedScanner(){
  if(!scannerList)return null
@@ -473,6 +475,27 @@ function selectedScanner(){
 }
 function currentScannerResult(selected){
  return selected && scannerResult?.id===selected.id ? scannerResult:null
+}
+// One attempt per attachment. A failure does not arm another attempt, even
+// when the red indicator expires or the discovery cache is refreshed.
+function startScannerMonitoring(){
+ if(scannerAuto)return
+ scannerAuto={id:data.scanner?.id,pending:!scannerTest&&!scannerResult}
+ if(!scanInProgress&&!scannerList)refreshScanners()
+ else checkScannerArrival()
+}
+function checkScannerArrival(){
+ if(!scannerAuto?.pending||scannerSearch||scannerTest||scanInProgress)return
+ const d=selectedScanner()
+ if(!d||scannerAuto.id&&scannerAuto.id!==d.id)return
+ testScanner()
+}
+function scannerClaimed(d){
+ if(scannerAuto)scannerAuto={id:d.id,pending:false}
+}
+function scannerRemoved(id){
+ if(scannerResult?.id===id)scannerResult=null
+ if(scannerAuto?.id===id)scannerAuto.pending=true
 }
 function recordScannerResult(d,ok,message){
  // Ignore a late reply for a removed endpoint, even if it has since reappeared.
@@ -557,35 +580,45 @@ function refreshScanners(force=false){
  if(!scannerResult?.ok)scannerResult=null
  scannerSearch=request('scanners',{preferred:data.scanner?.id}).then(items=>{
   scannerList=items
-  if(scannerResult?.id!==selectedScanner()?.id)scannerResult=null
   scannerLastSearch=Date.now()
-  desktopSend('watchScanners')
  }).catch(error=>{
   scannerList=null
   scannerError=error.message
  }).finally(()=>{
+  // A native unplug/replug can overtake the worker's older snapshot.
+  for(const [id,item] of scannerChanges)applyScannerChange(id,item)
+  scannerChanges.clear()
+  if(scannerAuto?.id&&scannerList&&!scannerList.some(d=>d.id===scannerAuto.id))scannerRemoved(scannerAuto.id)
+  if(scannerResult?.id!==selectedScanner()?.id)scannerResult=null
   scannerSearch=null
+  desktopSend('watchScanners')
   updateScanners()
+  checkScannerArrival()
  })
  updateScanners()
  return scannerSearch
 }
 // macOS reports changes without opening a scan session. A reconnection is
 // a new discovery, never evidence that a previous check still applies.
-window.shitiScannerChanged=(item,present)=>{
- // A removal invalidates the check even during a refresh that finds the same ID again.
- if(!present && scannerResult?.id===item.id)scannerResult=null
- if(!scannerList||scannerSearch)return
- const known=scannerList.some(d=>d.id===item.id)
- if(known===present)return
- if(present){
+function applyScannerChange(id,item){
+ if(item){
+  if(scannerList?.some(d=>d.id===id))return
+  scannerError=''
+  scannerList??=[]
   const name=item.name.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ').trim()
   scannerList.push({...item,name:name||'扫描仪'})
- }else{
-  scannerList=scannerList.filter(d=>d.id!==item.id)
+ }else if(scannerList)scannerList=scannerList.filter(d=>d.id!==id)
+}
+window.shitiScannerChanged=(item,present)=>{
+ if(!present)scannerRemoved(item.id)
+ if(scannerSearch){
+  scannerChanges.set(item.id,present?item:null)
+  return
  }
+ applyScannerChange(item.id,present?item:null)
  if(scannerResult?.id!==selectedScanner()?.id)scannerResult=null
  updateScanners()
+ checkScannerArrival()
 }
 function device(refresh=true){
  const onForm=route==='scan'&&!scanPage
@@ -602,13 +635,15 @@ function chooseScanner(id){
  if(!d||scannerTest||scannerSearch)return
  if(scannerResult?.id!==id)scannerResult=null
  data.scanner=d
+ scannerClaimed(d)
  save()
  updateScanners()
  $('#scannerList [aria-pressed="true"]')?.focus({preventScroll:true})
 }
 function testScanner(){
  const d=selectedScanner()
- if(!d||scannerSearch||scannerTest)return
+ if(!d||scannerSearch||scannerTest||scanInProgress)return
+ scannerClaimed(d)
  scannerTest=request('checkScanner',{scanner:d.id}).then(info=>{
   recordScannerResult(d,true,'连接成功 · '+connectionName(info)+' · 平板彩色 '+info.dpi+' dpi · '+info.depth+' 位 / 通道')
  }).catch(error=>{
@@ -616,6 +651,7 @@ function testScanner(){
  }).finally(()=>{
   scannerTest=null
   updateScanners()
+  checkScannerArrival()
  })
  updateScanners()
  return scannerTest
@@ -793,6 +829,7 @@ async function watchJob(kind,job,group){
 async function perform(kind,params={},file=null,resume=null){
  if(busy)return
  let scanning=null
+ if(kind==='scan')scanInProgress=true
  busy=true
  try{
   await flush()
@@ -806,6 +843,7 @@ async function perform(kind,params={},file=null,resume=null){
    const d=selectedScanner()
    if(!d){device(false);return}
    scanning=d
+   scannerClaimed(d)
    params={...params,scanner:d.id}
    if(!data.scanner){data.scanner=d;save();await flush()}
   }
@@ -851,6 +889,11 @@ async function perform(kind,params={},file=null,resume=null){
  }finally{
   finishProgress()
   busy=false
+  if(kind==='scan'){
+   scanInProgress=false
+   if(scannerAuto&&!scannerList&&!scannerError)refreshScanners()
+   else checkScannerArrival()
+  }
  }
 }
 function cropDialog(pdf=false){
