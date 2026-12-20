@@ -138,6 +138,9 @@ def perform(kind,params,raw,progress):
         return source_ai.run(params,archive(),progress,key_channel)
     ident=params['id']
     root=eng.get_root(ident)
+    if kind=='repairPage':
+        progress('正在使用本机识别记录重建校对页')
+        return eng.repair_page(ident,archive()['data'])
     if kind=='crop':
         progress('Apple Vision 正在重新识别正文')
         return eng.prepare(root,params.get('rect'),params.get('angle',0))
@@ -248,9 +251,9 @@ class Handler(BaseHTTPRequestHandler):
                     if hasattr(self.server,'lease'):self.server.lease.check()
                     trash.recover(STATE)
                     state=archive()
-                    pages=[eng.summary(p) for p in eng.catalog() if p['stage']!='new']
+                    pages,issues=eng.library_pages(state['data'].get('pages',{}))
                     snapshot=dict(rev=state['rev'],data=paper_history.visible_data(state),
-                                  deleted=paper_history.summaries(state),library=pages,
+                                  deleted=paper_history.summaries(state),library=pages,issues=issues,
                                   job=current if current and current['status']=='busy' else None)
                 return self.send(snapshot)
             if op=='ping':return self.send({'ok':not getattr(self.server,'stopping',False)})
@@ -372,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
                 # Completed jobs may still contain page data from the old catalog.
                 if op=='deletePaper':jobs.clear()
                 if backups:backups.changed()
-            elif op in ['scan','crop','recognize','recognizeGroup','import','pdf','linkPDF','matchPDF','detach','rename']:
+            elif op in ['scan','crop','recognize','recognizeGroup','import','pdf','linkPDF','matchPDF','detach','rename','repairPage']:
                 if op=='import' and not upload:raise ValueError('请选择图片。')
                 result=start_job(op,params,raw,backups)
             else:

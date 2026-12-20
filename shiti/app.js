@@ -181,7 +181,7 @@ function bindTopicHighlights(root){
  root.addEventListener('focusout',()=>highlight(null))
 }
 function home(){
- return `${hero()}${metrics()}
+ return `${pageWarning()}${hero()}${metrics()}
  <div class="twocol"><section class="panel">${head('最近试卷','go:papers')}${paperCard()}</section>
  <section class="panel">${head('错题知识点分布','go:chart','查看分析')}${donut()}</section></div>
  <section class="panel latest">${head('错题速览','go:book','进入错题本')}${data.boxes.length?`<div class="quick">${data.boxes.slice(0,3).map(b=>`<button data-do="detail:${b.key}"><div class="row">${tag(esc(meta(b).topic),'purple')}<small>${meta(b).title}</small></div><div class="cut">${crop(b)}</div></button>`).join('')}</div>`:empty('还没有错题','go:spark','圈选试题')}</section>`

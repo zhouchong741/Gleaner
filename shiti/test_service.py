@@ -193,6 +193,30 @@ class LocalLibrary(unittest.TestCase):
         self.assertEqual(engine.read(second/'page.json')['part'],2)
         self.assertEqual(engine.read(second/'page.json')['subject'],'英语')
         self.assertEqual(engine.read(second/'page.json')['size'],'A3')
+        engine.set_meta(second,stage='local')
+        saved=dict(pages={root.name:dict(boxes=[dict(id='1',key=1)],draft=None)},
+                   notes={root.name+'/1':dict(note='保留')},corrections={})
+        self.call('save',dict(rev=0,data=saved))
+        (root/'deepseek/review.json').write_bytes(b'{')
+        state=self.call('library')
+        self.assertEqual([p['id'] for p in state['library']],[second.name])
+        self.assertTrue(state['issues'][0]['repair'])
+        self.assertEqual(state['data'],saved)
+        with patch.object(recognize.deepseek,'predict') as cloud:
+            for leaf in ('prediction.json','response.json'):
+                job=self.wait_job(self.call('repairPage',dict(id=root.name)))
+                self.assertEqual(job['status'],'done',job)
+                state=self.call('library')
+                self.assertFalse(state['issues'])
+                self.assertEqual(state['data'],saved)
+                self.assertEqual(len(state['library']),2)
+                (root/'deepseek'/leaf).unlink()
+                (root/'deepseek/AI实卷校对.html').unlink()
+            self.assertEqual(self.wait_job(self.call('repairPage',dict(id=root.name)))['status'],'error')
+            cloud.assert_not_called()
+        self.assertIn(b'{',[f.read_bytes() for f in (self.home/'废纸篓').glob('*/review.json')])
+        (second/'page.json').write_bytes(b'{')
+        self.assertEqual(len(self.call('library')['issues']),2)
 
 if __name__=='__main__':
     unittest.main()

@@ -23,6 +23,7 @@ async function request(path,params,file){
 }
 let catalog=[],deletedPapers=[],current=null,rev=0,data,uid=0,busy=false,scanForm,scanPage
 let saving=null,dirty=false,saveTimer=null
+let pageIssues=[]
 const paperCount=()=>new Set(catalog.map(p=>p.group)).size
 const pageName=p=>p.title+' · 第 '+p.part+' 页'
 const findPage=id=>catalog.find(p=>p.id===id)
@@ -81,6 +82,7 @@ function initialPage(p){
 }
 function loadLibrary(payload){
  catalog=payload.library
+ pageIssues=payload.issues||[]
  deletedPapers=payload.deleted||[]
  rev=payload.rev
  data={name:'同学',space:0,answers:false,showNumber:false,days:2,notes:{},corrections:{},pages:{},...payload.data}
@@ -366,13 +368,23 @@ function paperList(q=''){
  syncExamExpansion()
  return examGroups().filter(pages=>pages.some(p=>match([pageName(p),p.subject,p.date,p.date.replaceAll('-','.'),p.source].join(' '),q))).map(examCard).join('')||empty(catalog.length?'暂无匹配的试卷':'还没有试卷','go:scan','扫描试卷')
 }
+function pageWarning(){
+ if(!pageIssues.length)return ''
+ return `<div class="notice" role="status"><span>有 ${pageIssues.length} 页资料异常，暂未列入试卷和统计。已保留原记录。</span>${btn('pageIssues','查看详情','info','link')}</div>`
+}
+function showPageIssues(){
+ const rows=pageIssues.map(p=>`<article class="deleted-paper"><div><h4>${esc(p.title)}</h4>
+ <small>${p.repair?'可尝试从本机识别记录重建，不请求 AI。':'请从独立备份核对原件及页面记录。'}</small></div>
+ ${p.repair?btn('repairPage:'+p.id,'本机重建','reset','soft'):''}</article>`).join('')
+ modal('资料异常',rows+'<p class="helper">重建前会保留旧校对文件。若本机资料不足，请在「备份与恢复」中将备份恢复到独立目录后核对。</p>',btn('close','关闭'),'deleted-dialog')
+}
 function papers(){
  if(inExam()){
   const pages=examPages(findPage(focus.page))
   if(pages.length)return examWorkspace(pages)
  }
  return `${lead('我的试卷',`共 ${paperCount()} 份试卷，${catalog.length} 页。点卷名展开或收起，点缩略图直接处理该页。`,btn('deletedPapers','历史已删除','clock')+btn('go:scan','扫描试卷','plus','primary'))}
- <section class="panel">${searchbar('paperSearch','搜索试卷名、学科或日期')}<div id="papersList" class="block">${paperList()}</div></section>`
+ ${pageWarning()}<section class="panel">${searchbar('paperSearch','搜索试卷名、学科或日期')}<div id="papersList" class="block">${paperList()}</div></section>`
 }
 function showPaper(kind){
  const p=current,isClean=kind==='clean'
@@ -766,6 +778,10 @@ async function perform(kind,params={},file=null,resume=null){
   }
   else if(['linkPDF','pdf','detach'].includes(kind)){
    await afterSourceChange(kind,params,result)
+  }else if(kind==='repairPage'){
+   refreshPaperViews()
+   go('papers')
+   toast('已从本机记录重建校对页，请核对题面和选框')
   }else if(kind==='rename'){
    if(inExam())openExam(current,focus)
    else go('papers')
@@ -839,6 +855,8 @@ function cropDialog(pdf=false){
 async function handleLive(a,k){
  if(a.startsWith('backup'))return backupUI.action(a,k)
  switch(a){
+  case 'pageIssues':return showPageIssues()
+  case 'repairPage':return perform('repairPage',{id:k})
   case 'storageSettings':return storageSettings()
   case 'storageCopy':case 'storageSwitch':case 'storageReveal':desktopSend(a);break
   case 'keyStatus':case 'keyEdit':case 'keyDelete':desktopSend(a);break

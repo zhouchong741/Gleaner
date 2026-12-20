@@ -14,6 +14,7 @@ import time
 import shutil
 from PIL import Image, ImageOps, UnidentifiedImageError
 import paper_history
+import page_health
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -87,7 +88,7 @@ def archived_page(ident):
     root=_page_root(ident)
     page=read(root/'page.json')
     if page.get('stage')=='ready':
-        _ready_summary(page,root)
+        page_health.ready_summary(page,root)
     return page
 
 def set_meta(root,**kw):
@@ -548,24 +549,91 @@ def summary(meta):
         if source.is_file() and not source.is_symlink():
             return dict(meta,teacher=dict(teacher,alignedSha=analyze.digest(source)))
     if meta['stage']!='ready':return meta
-    return _ready_summary(meta,get_root(meta['id']))
+    return page_health.ready_summary(meta,get_root(meta['id']))
 
-def _ready_summary(meta,root):
-    import editor_live
-    from html import unescape
-    doc=(root/'deepseek/AI实卷校对.html').read_text()
-    drawing,h=editor_live._drawing(doc,None)
-    questions=editor_live._questions(doc,h)
-    report=read(root/'deepseek/review.json')
-    editor_live.section_titles(questions,root/'deepseek/AI实卷校对.html',report)
-    metadata={q['id']:q for q in report['questions']}
-    for item in questions:
-        q=metadata[item['id']]
-        item['instruction']=unescape(item['instruction'])
-        item.update({k:q.get(k,'') for k in ['topic','answer','explain','mark','doubt']})
-        item['keywords']=' '.join(q['lines'])+' '+json.dumps(q.get('tables',[]),ensure_ascii=False)
-    return dict(meta,height=h,questions=questions,blank=drawing[drawing.index('<g id="blankSheet"'):],
-                hasMatchFailure=(root/'deepseek/match-failure.json').is_file())
+def library_pages(saved):
+    """Keep every archive entry, even when one page cannot be displayed."""
+    pages, issues = [], []
+    hidden = hidden_pages()
+    ids = {p.name for p in LIB.iterdir() if re.fullmatch('[0-9a-f]{20}', p.name)}
+    ids.update(key for key in saved if re.fullmatch('[0-9a-f]{20}', key))
+    for ident in sorted(ids - hidden):
+        root = LIB/ident
+        if root.is_symlink() or (root/'page.json').is_symlink() or (root/'deepseek').is_symlink():
+            raise ValueError('试卷资料包含符号链接，请检查资料库。')
+        meta = None
+        try:
+            meta = page_health.metadata(root)
+            if meta['stage'] == 'new':
+                continue
+            entry = saved.get(ident)
+            if entry is not None and meta['stage']=='ready' and not entry.get('preparing'):
+                if not page_health.valid_selections(entry):
+                    raise ValueError('选框记录异常。')
+            page = summary(meta)
+            json.dumps(page, allow_nan=False)
+            pages.append(page)
+        except page_health.BROKEN:
+            title = f"{meta['title']} · 第 {meta['part']} 页" if meta else '试卷页 '+ident[:8]
+            repair = bool(meta and meta['stage']=='ready' and any(
+                (root/'deepseek'/n).is_file() for n in ('prediction.json','response.json')))
+            issues.append(dict(id=ident, title=title, repair=repair))
+    return sorted(pages,key=lambda p:p['created'],reverse=True), issues
+
+
+def repair_page(ident, data):
+    """Rebuild derivatives offline. Never change the scan, selection or notes."""
+    import recognize
+    import teacher_batch
+    root = get_root(ident)
+    meta = page_health.metadata(root)
+    out = root/'deepseek'
+    sha = meta.get('body')
+    if meta['stage']!='ready' or not sha or analyze.digest(root/'body.png')!=sha:
+        raise ValueError('正文已变化或缺失，请从独立备份核对原件。')
+    try:
+        page_health.ready_summary(meta,root)
+    except page_health.BROKEN:
+        pass
+    else:
+        raise ValueError('本页识别资料可正常读取，无需重建。')
+    st = data.get('pages',{}).get(ident,{})
+    needed = {b['id'] for field in ('boxes','draft') for b in st.get(field) or [] if b.get('id')}
+    needed.update(k.split(':',1)[1] for k in data.get('corrections',{}) if k.startswith(ident+':'))
+    with tempfile.TemporaryDirectory(dir=LIB.parent) as work:
+        stage = Path(work)
+        for name in ('body.png','body-ocr.json'):
+            shutil.copy2(root/name,stage/name)
+        for name in ('prediction.json','response.json'):
+            file = out/name
+            if file.is_symlink() or not file.is_file():
+                continue
+            try:
+                run = read(file)['run']
+                if run.get('subject',meta['subject'] if name=='prediction.json' else None)!=meta['subject']:
+                    continue
+                recognize.run(stage,'',meta['subject'],cached=file)
+                rebuilt = page_health.ready_summary(meta,stage)
+                ids = {q['id'] for q in rebuilt['questions']}
+                if needed <= ids and len(ids)==meta.get('total',len(ids)):
+                    break
+            except page_health.BROKEN:
+                continue
+        else:
+            raise ValueError('未找到与正文、学科和已有选框相符的本机结果。请从备份恢复，未发起云端请求。')
+        if read(root/'page.json')!=meta or analyze.digest(root/'body.png')!=sha:
+            raise ValueError('重建期间试卷已改变，请重新检查。')
+        trash = LIB.parent/'废纸篓'
+        if trash.is_symlink():
+            raise ValueError('请检查本机资料目录。')
+        trash.mkdir(exist_ok=True,mode=0o700)
+        prior = Path(tempfile.mkdtemp(prefix='重建前-'+ident+'-',dir=trash))
+        for name in page_health.RESULTS:
+            if (out/name).is_file():
+                shutil.copy2(out/name,prior/name)
+        teacher_batch._commit([(out,stage/'deepseek')],page_health.RESULTS)
+    return dict(id=ident)
+
 
 def rename(ident,title):
     title=title.strip()

@@ -206,13 +206,13 @@ def _plan(params):
     return plan
 
 
-def _commit(staged):
+def _commit(staged, names=ATTACHMENTS):
     # Keep the originals linked until the last replace succeeds. On ordinary
     # write errors restore all prior attachments, including the page metadata.
     replaced = []
     try:
         for root, stage in staged:
-            for name in ATTACHMENTS:
+            for name in names:
                 dest = root/name
                 backup = None
                 if dest.exists():
