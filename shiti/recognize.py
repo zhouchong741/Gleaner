@@ -157,7 +157,7 @@ def recovery(root, sha, subject):
     return None
 
 
-def run(root: Path, key: str, subject: str = '数学', cached: Path | None = None) -> Path:
+def run(root: Path, key: str, subject: str = '数学', cached: Path | None = None, *, destination: Path | None = None) -> Path:
     """Run once, or replay the exact input's saved response without making a request."""
     if subject not in SUBJECTS:
         raise ValueError('请选择数学、语文或英语。')
@@ -184,6 +184,9 @@ def run(root: Path, key: str, subject: str = '数学', cached: Path | None = Non
         result['run']['subject'] = subject
         _save(out / 'response.json', result)
     _validate(result, sha)
+    if destination is not None:
+        out = destination
+        out.mkdir(mode=0o700)
     with Image.open(body) as original:
         page = original.convert('RGB')
     items, hits = analyze.decode(result, page, meta['rows'])

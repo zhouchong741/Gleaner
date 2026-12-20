@@ -63,7 +63,7 @@ def _entries(folder):
 def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified=None):
     """Identify on-disk changes, including those left after an interrupted process."""
     if (folder.is_symlink() or not folder.is_dir() or os.path.lexists(folder/'.pending-delete.json')
-            or not (folder/'papers').is_dir()):
+            or os.path.lexists(folder/'.pending-pages') or not (folder/'papers').is_dir()):
         raise RuntimeError(INVALID)
     digest = hashlib.sha256()
     archive = folder/'archive.json'

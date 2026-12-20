@@ -100,6 +100,7 @@ if __name__ == '__main__':
 
 
 import engine as eng
+import page_tx
 import teacher
 
 
@@ -207,26 +208,8 @@ def _plan(params):
 
 
 def _commit(staged, names=ATTACHMENTS):
-    # Keep the originals linked until the last replace succeeds. On ordinary
-    # write errors restore all prior attachments, including the page metadata.
-    replaced = []
-    try:
-        for root, stage in staged:
-            for name in names:
-                dest = root/name
-                backup = None
-                if dest.exists():
-                    backup = stage/('old-' + name)
-                    os.link(dest, backup)
-                (stage/name).replace(dest)
-                replaced.append((dest, backup))
-    except Exception:
-        for dest, backup in reversed(replaced):
-            if backup is None:
-                dest.unlink(missing_ok=True)
-            else:
-                backup.replace(dest)
-        raise
+    page_tx.commit(eng.LIB.parent, [(root/name, stage/name)
+                                   for root,stage in staged for name in names])
 
 
 def attach(params, raw, progress):

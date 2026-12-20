@@ -15,6 +15,7 @@ import shutil
 from PIL import Image, ImageOps, UnidentifiedImageError
 import paper_history
 import page_health
+import page_tx
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -91,13 +92,13 @@ def archived_page(ident):
         page_health.ready_summary(page,root)
     return page
 
-def set_meta(root,**kw):
+def set_meta(root,*,destination=None,**kw):
     path = root/'page.json'
     data = read(path)
     if 'teacher' in kw or 'body' in kw:
         data.pop('autoMatch',None)
     data.update(kw)
-    write(path,data)
+    write(destination or path,data)
     return data
 
 def allocate(title='',subject='数学',size='A4',part=1,group=None,**_):
@@ -313,6 +314,15 @@ def pixel_rect(rect,im):
         raise ValueError('所选范围太小，请重新选择')
     return (x,y,r,b)
 
+def publish(root,folder,names,*,remove=(),**fields):
+    meta=set_meta(root,destination=folder/'page.json',**fields)
+    changes=[(root/n,folder/n) for n in names]
+    changes.extend((root/n,None) for n in remove)
+    changes.append((root/'page.json',folder/'page.json'))
+    page_tx.commit(LIB.parent,changes)
+    return meta
+
+
 def prepare(root,rect=None,angle=0):
     meta=read(root/'page.json')
     if meta['stage']=='ready' or (root/'deepseek/prediction.json').exists():
@@ -321,7 +331,7 @@ def prepare(root,rect=None,angle=0):
         raise ValueError('旋转角度无效')
     with Image.open(root/'original.png') as source:
         im=source.rotate(-angle,expand=True)
-    with tempfile.TemporaryDirectory(dir=root) as work:
+    with tempfile.TemporaryDirectory(dir=LIB.parent) as work:
         p=Path(work)
         (p/'vision').symlink_to(native('vision'))
         file=p/'input.png'
@@ -335,21 +345,20 @@ def prepare(root,rect=None,angle=0):
                 analyze.prepare(file,p)
                 box=read(p/'body-ocr.json')['bounds']
             except (ValueError,IndexError):
-                preview(im,root/'original.jpg')
-                return set_meta(root,stage='local',angle=angle,rect=[0,0,1,1],body=None,
+                preview(im,p/'original.jpg')
+                return publish(root,p,['original.jpg'],stage='local',angle=angle,rect=[0,0,1,1],body=None,
                      warning='未能自动定位正文。请手动框选不含个人信息的题目区域。',teacher=None)
         info=read(p/'body-ocr.json')
         info['bounds']=box
         with Image.open(p/'body.png') as body:
             preview(body,p/'preview.jpg')
             sz=list(body.size)
-        preview(im,root/'original.jpg')
-        for name in ('preview.jpg','body.png'):
-            (p/name).replace(root/name)
-        write(root/'body-ocr.json',info)
-    warning='' if len(info['rows'])>=2 else '正文文字很少，请先检查试卷是否放置正确。'
-    return set_meta(root,stage='prepared',angle=angle,rect=[v/d for v,d in zip(box,im.size*2)],
-        body=info['sha256'],ocr=len(info['rows']),shape=sz,teacher=None,warning=warning)
+        preview(im,p/'original.jpg')
+        write(p/'body-ocr.json',info)
+        warning='' if len(info['rows'])>=2 else '正文文字很少，请先检查试卷是否放置正确。'
+        return publish(root,p,['original.jpg','preview.jpg','body.png','body-ocr.json'],
+            stage='prepared',angle=angle,rect=[v/d for v,d in zip(box,im.size*2)],
+            body=info['sha256'],ocr=len(info['rows']),shape=sz,teacher=None,warning=warning)
 
 def scan(options,upload=None,progress=lambda s:None):
     scanner=_scanner_id(options.get('scanner')) if upload is None else None
@@ -451,17 +460,21 @@ def identify(ident,sha,progress=lambda s:None,*,key_channel=None,key_provider=No
     try:
         if cache:
             progress('正在校验本页已有结果并恢复排版')
-            recognize.run(root,'',page['subject'],cached=cache)
         else:
             get_key()
             progress('正在用 DeepSeek 识别题目，再以本地 OCR 和红笔笔画复核')
-            recognize.run(root,key,page['subject'])
-        info=read(root/'deepseek/review.json')
-        qs=info['questions']
-        # Commit recognition first. A matching error must never trigger a second scan request.
-        ready=set_meta(root,stage='ready',model=info['run']['model'],usage=info['run']['usage'],
-            elapsed=info['run']['elapsed'],total=len(qs),selected=sum(q['status']!='none' for q in qs),
-            uncertain=sum(q['status']=='uncertain' for q in qs))
+        with tempfile.TemporaryDirectory(dir=LIB.parent) as work:
+            stage=Path(work)
+            recognize.run(root,key or '',page['subject'],cached=cache,destination=stage/'deepseek')
+            info=read(stage/'deepseek/review.json')
+            qs=info['questions']
+            if page!=read(root/'page.json') or analyze.digest(root/'body.png')!=sha:
+                raise ValueError('识别期间试卷已变化，请重新核对。')
+            # Preserve the original paid response even if publishing fails.
+            names=['deepseek/'+n for n in (*page_health.RESULTS,'prediction.json')]
+            ready=publish(root,stage,names,stage='ready',model=info['run']['model'],usage=info['run']['usage'],
+                elapsed=info['run']['elapsed'],total=len(qs),selected=sum(q['status']!='none' for q in qs),
+                uncertain=sum(q['status']=='uncertain' for q in qs))
         if not approved or not ready['selected']:
             return ready
         try:
@@ -502,7 +515,7 @@ def attach_pdf(ident,number=1,half='full',rect=None,upload=None,rotation=0,*,ver
         return page
     # Save only the actual attachment and the current alignment. A broken upload
     # never replaces the last working alignment.
-    with tempfile.TemporaryDirectory(dir=root) as work:
+    with tempfile.TemporaryDirectory(dir=LIB.parent) as work:
         p=Path(work)
         source=root/'teacher.pdf'
         if upload:
@@ -516,21 +529,17 @@ def attach_pdf(ident,number=1,half='full',rect=None,upload=None,rotation=0,*,ver
         result=teacher.align(root/'body.png',p/'pdf.png',p/'aligned.png',rect)
         if version is not None:
             check_teacher_version(read(root/'page.json'),version)
-        for file in p.glob('*'):
-            if file.name in ('pdf.png','aligned.png','teacher.pdf'):
-                file.replace(root/file.name)
         result.update(count=count,number=number,half=half,rotation=rotation,version=secrets.token_hex(6),
-                      alignedSha=analyze.digest(root/'aligned.png'))
+                      alignedSha=analyze.digest(p/'aligned.png'))
         if not upload and linked.get('kind')=='images':
             result['kind']='images'
-        return set_meta(root,teacher=result)
+        names=['pdf.png','aligned.png']+(['teacher.pdf'] if upload else [])
+        return publish(root,p,names,teacher=result)
 
 def detach_pdf(ident):
     root=get_root(ident)
-    info=set_meta(root,teacher=None)
-    for name in ['teacher.pdf','pdf.png','aligned.png']:
-        (root/name).unlink(missing_ok=True)
-    return info
+    with tempfile.TemporaryDirectory(dir=LIB.parent) as work:
+        return publish(root,Path(work),[],remove=['teacher.pdf','pdf.png','aligned.png'],teacher=None)
 
 def editor_doc(ident):
     import editor_live
@@ -639,6 +648,13 @@ def rename(ident,title):
     title=title.strip()
     if not 0<len(title)<=60:raise ValueError('请填写试卷名，最多 60 字。')
     group=read(get_root(ident)/'page.json')['group']
-    for p in catalog():
-        if p['group']==group:set_meta(get_root(p['id']),title=title)
+    with tempfile.TemporaryDirectory(dir=LIB.parent) as work:
+        changes=[]
+        for p in catalog():
+            if p['group']==group:
+                root=get_root(p['id'])
+                target=Path(work)/p['id']
+                set_meta(root,destination=target,title=title)
+                changes.append((root/'page.json',target))
+        page_tx.commit(LIB.parent,changes)
     return dict(id=ident)

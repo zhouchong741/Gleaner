@@ -103,8 +103,9 @@ static NSString *copyToStage(NSString *source, NSString *stage) {
     NSString *problem=checkTrees(source);
     if(problem)return problem;
     NSString *failure=@"资料复制失败，请检查磁盘可用空间及权限。原目录已保留。";
-    if([fm fileExistsAtPath:[source stringByAppendingPathComponent:@".pending-delete.json"]])
-        return @"仍有待恢复的删除记录。请重新打开原资料库后再迁移。";
+    if([fm fileExistsAtPath:[source stringByAppendingPathComponent:@".pending-delete.json"]] ||
+       [fm fileExistsAtPath:[source stringByAppendingPathComponent:@".pending-pages"]])
+        return @"仍有待恢复的资料操作。请重新打开原资料库后再迁移。";
     // Only persistent data travels. Never copy a live session, lock or executable cache.
     for(NSString *item in @[@"papers",@"archive.json",@"废纸篓"]){
         NSString *src=[source stringByAppendingPathComponent:item];

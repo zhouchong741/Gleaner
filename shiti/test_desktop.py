@@ -274,15 +274,17 @@ else:
         # This subprocess uses the production HTTP job path, but no external API.
         worker="""
 import os,stat,server,recognize
-def offline(root,key,subject,cached=None):
+def offline(root,key,subject,cached=None,*,destination):
     assert not stat.S_ISSOCK(os.fstat(0).st_mode)
     assert not os.get_inheritable(server.key_channel.fileno())
     if cached is None:
         assert key=='dummy-socket-secret'
     else:
         assert not key
-    out=root/'deepseek'
+    (root/'deepseek').mkdir(exist_ok=True)
+    out=destination
     out.mkdir(exist_ok=True)
+    (out/'AI实卷校对.html').touch()
     server.write(out/'prediction.json',{})
     server.write(out/'review.json',dict(questions=[],run=dict(model='offline',usage={},elapsed=0)))
 recognize.run=offline

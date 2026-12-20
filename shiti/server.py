@@ -22,6 +22,7 @@ START_FAILED='本机拾题服务未能启动，请检查应用及资料目录权
 try:
     import engine as eng
     import backup
+    import page_tx
     import paper_history
     import trash
     import batch
@@ -247,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
                     status=backups.status() if backups else backup.unavailable()
                 return self.send(status)
             if op=='library':
-                with MUTEX:
+                with MUTEX, page_tx.LOCK:
                     if hasattr(self.server,'lease'):self.server.lease.check()
                     trash.recover(STATE)
                     state=archive()
@@ -455,6 +456,7 @@ def main():
                 if time.monotonic()>=deadline:
                     raise RuntimeError('原有拾题服务尚未就绪。')
                 time.sleep(.12)
+        page_tx.recover(HOME)
         trash.recover(STATE)
         with ThreadingHTTPServer(('127.0.0.1',0),Handler) as srv:
             info=dict(pid=os.getpid(),port=srv.server_port,token=TOKEN)
