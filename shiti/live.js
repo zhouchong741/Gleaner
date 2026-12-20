@@ -95,7 +95,8 @@ function loadLibrary(payload){
  if(!data.spaceChosen&&data.space===60)data.space=0
  for(const p of ready()){
   if(!state(p)||state(p).preparing)data.pages[p.id]={...initialPage(p),teacher:state(p)?.teacher||null,aiVersion:state(p)?.aiVersion}
-  upgradeSelections(p.id,state(p),data.notes)
+  const previous=old.get(p.id)?.body===p.body?prior?.pages[p.id]:null
+  upgradeSelections(p.id,state(p),data.notes,previous)
   p.questions.forEach(q=>q.pid=p.id)
  }
  Object.defineProperty(data,'boxes',{get:()=>selections().boxes})

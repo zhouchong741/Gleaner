@@ -6,10 +6,11 @@ function newStudyId(){
 const code=b=>b.pid+'/@study/'+b.studyId
 
 function identifySelections(list,prior=[]){
- const known=new Map(prior.map(b=>[b.key,b.studyId]))
+ const known=new Map(prior.map(b=>[b.key,b]))
  const used=new Set()
  for(const b of list){
-  const id=b.studyId||known.get(b.key)
+  const old=known.get(b.key)
+  const id=b.studyId||(old&&old.id===b.id&&old.studyId)
   b.studyId=id&&!used.has(id)?id:newStudyId()
   used.add(b.studyId)
  }
@@ -18,14 +19,16 @@ function identifySelections(list,prior=[]){
 // Reproduce 1.14.6's exact lookup once, before the first edit. Retain every
 // legacy entry (also orphaned or ambiguous records). Never guess by proximity.
 // This only mutates the in-memory snapshot until the next normal rev-checked save.
-function upgradeSelections(pid,st,notes){
+function upgradeSelections(pid,st,notes,prior){
  const first=new Map(),duplicates=new Set()
  for(const b of st.boxes){
   if(b.id&&first.has(b.id))duplicates.add(b.id)
   if(b.id&&(!first.has(b.id)||b.key<first.get(b.id)))first.set(b.id,b.key)
  }
  const legacy=st.boxes.filter(b=>!b.studyId)
- identifySelections(st.boxes)
+ // Attaching a PDF can reload an unmodified legacy page before its first
+ // save. Reuse the in-memory identities, including draft-only detections.
+ identifySelections(st.boxes,prior?.boxes)
  for(const b of legacy){
   const suffix=b.id&&first.get(b.id)===b.key?b.id:'custom-'+[b.key,b.x,b.y,b.w,b.h].join('/')
   const old=pid+'/'+suffix
@@ -35,7 +38,7 @@ function upgradeSelections(pid,st,notes){
    notes[code({...b,pid})]=entry
   }
  }
- if(st.draft)identifySelections(st.draft,st.boxes)
+ if(st.draft)identifySelections(st.draft,[...(prior?.draft||[]),...st.boxes])
 }
 
 // Derived indexes never enter archive.json. Catalog objects live for one

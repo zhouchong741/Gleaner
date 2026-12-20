@@ -8,7 +8,14 @@ try{
   [pid+'/custom-3/1/2/3/4']:{note:'C',star:true},[pid+'/unmatched']:{note:'old'}}
  const notes=structuredClone(original)
  const read=b=>notes[code({...b,pid})]
+ const reload=structuredClone(st)
  upgradeSelections(pid,st,notes)
+ upgradeSelections(pid,reload,structuredClone(original),st)
+ check(JSON.stringify(reload)===JSON.stringify(st),'stable before first save')
+ const pending={boxes:[],draft:[{id:'1-1',key:1}]},again=structuredClone(pending)
+ upgradeSelections(pid,pending,{})
+ upgradeSelections(pid,again,{},pending)
+ check(JSON.stringify(pending)===JSON.stringify(again),'unsaved detection on PDF attach')
  check(read(st.boxes[1]).reviewLegacy&&!read(st.boxes[0]).reviewLegacy,'ambiguous legacy number')
  check(read(st.boxes[1]).learned&&read(st.draft[0]).count===5,'draft and accepted')
  st.boxes.splice(1,1)
