@@ -19,8 +19,9 @@ function identifySelections(list,prior=[]){
 // legacy entry (also orphaned or ambiguous records). Never guess by proximity.
 // This only mutates the in-memory snapshot until the next normal rev-checked save.
 function upgradeSelections(pid,st,notes){
- const first=new Map()
+ const first=new Map(),duplicates=new Set()
  for(const b of st.boxes){
+  if(b.id&&first.has(b.id))duplicates.add(b.id)
   if(b.id&&(!first.has(b.id)||b.key<first.get(b.id)))first.set(b.id,b.key)
  }
  const legacy=st.boxes.filter(b=>!b.studyId)
@@ -28,7 +29,11 @@ function upgradeSelections(pid,st,notes){
  for(const b of legacy){
   const suffix=b.id&&first.get(b.id)===b.key?b.id:'custom-'+[b.key,b.x,b.y,b.w,b.h].join('/')
   const old=pid+'/'+suffix
-  if(Object.hasOwn(notes,old))notes[code({...b,pid})]={...notes[old]}
+  if(Object.hasOwn(notes,old)){
+   const entry={...notes[old]}
+   if(suffix===b.id&&duplicates.has(b.id))entry.reviewLegacy=true
+   notes[code({...b,pid})]=entry
+  }
  }
  if(st.draft)identifySelections(st.draft,st.boxes)
 }

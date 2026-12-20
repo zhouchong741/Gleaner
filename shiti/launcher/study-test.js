@@ -9,6 +9,7 @@ try{
  const notes=structuredClone(original)
  const read=b=>notes[code({...b,pid})]
  upgradeSelections(pid,st,notes)
+ check(read(st.boxes[1]).reviewLegacy&&!read(st.boxes[0]).reviewLegacy,'ambiguous legacy number')
  check(read(st.boxes[1]).learned&&read(st.draft[0]).count===5,'draft and accepted')
  st.boxes.splice(1,1)
  st.boxes[0].x=100

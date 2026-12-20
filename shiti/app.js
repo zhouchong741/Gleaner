@@ -257,6 +257,7 @@ function detail(key,showClean=clean){
  modal(`${esc(m.topic)}　${m.title}`,`<div class="splitrow">${stateTag(b)}${tabs(['批改卷','空白题'],null,'detailView')}</div>
  <div class="detail-question detail-views">${crop(b)}${crop(b,true)}</div>
  <div class="block splitrow"><small>题目来源　${esc(pageName(pageFor(b)))}</small>${findQ(b.id,b.pid)?btn('editText:'+b.id,'校正题面','quiz','link'):''}</div>
+ ${r.reviewLegacy?`<div class="notice" role="status"><span>此题号有多个选框。已沿用旧版的笔记和复习记录，请核对归属。</span>${btn('verifiedNote:'+key,'已核对','good','link')}</div>`:''}
  <details class="answer"><summary>参考答案与解析</summary><h3>${esc(m.answer||'请对照原卷核对')}</h3><p>${esc(m.explain)}</p></details>
  <label class="control"><strong>错因笔记</strong><textarea aria-label="错因笔记" id="note" rows="3" maxlength="300" placeholder="记录孩子的解题思路或易错点，输入自动保存">${esc(r.note)}</textarea></label>`,
  btn('edit:'+key,'重新圈选','scan')+(b.ok?btn('master:'+key,mastery(b)?'移回待复习':'标为已掌握','good','soft')+btn('close','完成','','primary'):btn('edit:'+key,'去校对确认','pencil','primary')))
@@ -400,6 +401,11 @@ function action(act){
   case 'view':clean=k==='空白题';render();break
   case 'detail':detail(k);break
   case 'detailView':setDetailView(k);break
+  case 'verifiedNote':{
+   update(get(k),{reviewLegacy:false})
+   $('.dialog [data-do^="verifiedNote:"]')?.closest('.notice')?.remove()
+   break
+  }
   case 'star':{
    const b=get(k);update(b,{star:!record(b).star})
    $('#books').innerHTML=bookCards()
