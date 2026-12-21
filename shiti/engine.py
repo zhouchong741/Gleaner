@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from datetime import datetime
 import secrets
-import select
+import platform_io as host
 import stat
 import subprocess
 import sys
@@ -30,7 +30,8 @@ REQUIRE_HOME = os.environ.get('SHITI_REQUIRE_HOME')=='1'
 _location = os.environ.get('SHITI_HOME')
 if REQUIRE_HOME and (not _location or not Path(_location).is_absolute() or Path(_location).is_symlink()):
     raise RuntimeError('所选资料目录无效，请重新选择。')
-HOME = Path(_location or (Path.home()/'Library/Application Support/拾题')).resolve()
+DEFAULT_HOME = host.LOCAL/'Library' if host.WINDOWS else Path.home()/'Library/Application Support/拾题'
+HOME = Path(_location or DEFAULT_HOME).resolve()
 LIB = HOME/'papers'
 BIN = HOME/'tools'
 
@@ -41,15 +42,20 @@ def ensure_storage():
                 or archive.is_symlink() or (HOME/'service.lock').is_symlink()):
             raise RuntimeError('所选资料库不完整，请检查目录与磁盘连接。')
     for path in (HOME, LIB, BIN):
-        if path.is_symlink():
+        if host.redirected(path):
             raise RuntimeError('拾题的本机资料路径已改变，请退出后检查资料文件夹。')
         if REQUIRE_HOME and path!=BIN:continue
-        path.mkdir(parents=not REQUIRE_HOME, exist_ok=True, mode=0o700)
+        if host.WINDOWS and not REQUIRE_HOME and path==HOME and not path.exists():
+            host.private_directory(path)
+        else:
+            path.mkdir(parents=not REQUIRE_HOME, exist_ok=True, mode=0o700)
 
 ensure_storage()
 
 def write(file, obj):
     content = json.dumps(obj, ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
+    if host.WINDOWS:
+        return host.write_private(file, content)
     with tempfile.NamedTemporaryFile(dir=file.parent,delete=False) as f:
         f.write(content)
         f.flush()
@@ -57,7 +63,7 @@ def write(file, obj):
     os.replace(f.name,file)
 
 def read(file):
-    return json.loads(file.read_text())
+    return json.loads(file.read_bytes())
 
 @lru_cache(maxsize=1)
 def _hidden_at(path, version):
@@ -268,12 +274,27 @@ def _scanner_info(item,target=None):
         result.update(dpi=dpi,depth=depth)
     return result
 
+def mock_scanner():
+    # Only the launcher may select a test source. Never read this from an archive.
+    return os.environ.get('SHITI_MOCK_SCANNER') == '1' and (host.WORKERS/'mock_capture.py').is_file()
+
+
+def capture_command():
+    if mock_scanner():
+        return [sys.executable, '-I', '-B', '-X', 'utf8', str(host.WORKERS/'mock_capture.py')]
+    if host.WINDOWS:
+        if os.environ.get('SHITI_SCANNER_BACKEND') == 'twain':
+            return [sys.executable, '-I', '-B', '-X', 'utf8', str(host.WORKERS/'twain_capture.py')]
+        return [str(BASE/'bin'/'Capture.exe')]
+    return [str(native('capture'))]
+
+
 def scanner_query(target=None,*,preferred=None):
     # Enumeration never opens sessions. The optional check configures only the
     # selected flatbed, without requesting a scan or allocating a page.
     args=['--list'] if target is None else ['--check',_scanner_id(target)]
     if target is None and preferred is not None:args.append(_scanner_id(preferred))
-    result=subprocess.run([str(native('capture')),*args],stdin=subprocess.DEVNULL,
+    result=subprocess.run([*capture_command(),*args],stdin=subprocess.DEVNULL,
                           capture_output=True,timeout=10 if target is None else 26)
     if result.returncode:
         raise RuntimeError(_SCAN_ERRORS.get(result.returncode,'无法检测扫描仪，请重试。'))
@@ -296,7 +317,7 @@ _SCAN_EVENTS={
 def _capture(root,progress,scanner,timeout=145):
     # Only allowlisted messages can reach the UI. Use a single deadline for
     # partial lines, a wedged driver, or a child that closes stdout but hangs.
-    command=[str(native('capture')),'--scan',_scanner_id(scanner)]
+    command=[*capture_command(),'--scan',_scanner_id(scanner)]
     settings=None
     message='正在进行彩色扫描'
     with (root/'scanner.log').open('wb') as log, subprocess.Popen(
@@ -305,15 +326,11 @@ def _capture(root,progress,scanner,timeout=145):
         pending=b''
         last=0
         try:
-            while True:
-                remaining=deadline-time.monotonic()
-                if remaining<=0 or not select.select([child.stdout],[],[],remaining)[0]:
-                    raise subprocess.TimeoutExpired(command,timeout)
-                chunk=os.read(child.stdout.fileno(),4096)
-                if not chunk:break
+            for chunk in host.pipe_chunks(child,deadline,timeout):
                 *lines,pending=(pending+chunk).split(b'\n')
                 if len(pending)>2048:pending=b'?'
                 for line in lines:
+                    line=line.rstrip(b'\r')
                     if line in _SCAN_EVENTS:
                         progress(_SCAN_EVENTS[line])
                     elif line.startswith(b'scan:settings:'):
@@ -356,16 +373,18 @@ def acquire(root,upload=None,progress=lambda s:None,scanner=None):
         source='导入图片'
     progress(ScanProgress('正在保存原件并生成预览','save'))
     file.chmod(0o600)
-    im=read_input(file)
+    im=read_input(file, require_color=host.WINDOWS and upload is None)
     im.save(root/'original.png')
     preview(im,root/'original.jpg')
     set_meta(root,source=source,stage='local',dimensions=list(im.size),angle=0,**extra)
 
-def read_input(file):
+def read_input(file, *, require_color=False):
     try:
         with Image.open(file) as src:
             if src.format not in ('JPEG','PNG','TIFF','WEBP') or max(src.size)>12000 or src.width*src.height>45000000 or getattr(src,'n_frames',1)!=1:
                 raise ValueError('请导入单页的 JPEG、PNG、TIFF 或 WebP 图片，最大 4500 万像素。')
+            if require_color and src.mode not in ('RGB','RGBA'):
+                raise ValueError('扫描仪没有返回彩色原件，请检查驱动的彩色设置。')
             im=ImageOps.exif_transpose(src).convert('RGB')
     except (UnidentifiedImageError,Image.DecompressionBombError) as exc:
         raise ValueError('无法打开图片，请检查格式及大小。') from exc
@@ -446,7 +465,8 @@ def prepare(root,rect=None,angle=0):
         im=source.rotate(-angle,expand=True)
     with tempfile.TemporaryDirectory(dir=LIB.parent) as work:
         p=Path(work)
-        (p/'vision').symlink_to(native('vision'))
+        if not host.WINDOWS:
+            (p/'vision').symlink_to(native('vision'))
         file=p/'input.png'
         if rect:
             box=pixel_rect(rect,im)
@@ -488,12 +508,17 @@ def scan(options,upload=None,progress=lambda s:None):
                 and not any((root/'originals').iterdir())):
             shutil.rmtree(root)
         raise
-    progress(ScanProgress('正在用 Apple Vision 定位正文，排除卷头并核对文字','ocr'))
+    progress(ScanProgress('正在用本地 OCR 定位正文，排除卷头并核对文字' if host.WINDOWS else '正在用 Apple Vision 定位正文，排除卷头并核对文字','ocr'))
     page=prepare(root)
+    if upload is None and mock_scanner() and page['stage']=='prepared':
+        subprocess.run([*capture_command(),'--fixture'], cwd=root, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=True)
     progress(ScanProgress('已保存，请检查正文范围','done'))
     return page
 
 def prompt_key():
+    if host.WINDOWS:
+        raise RuntimeError('请从拾题桌面应用打开并设置 API Key。')
     # Keep the secret entirely outside the web page, command arguments, and logs.
     result=subprocess.run(['/usr/bin/osascript','-e','''tell current application
     activate
@@ -507,7 +532,7 @@ end tell'''],capture_output=True,text=True)
     return result.stdout.strip()
 
 def desktop_key(channel):
-    """Ask the Mac host once per uncached request. The server admits one job at a time."""
+    """Ask the desktop host once per uncached request. The server admits one job at a time."""
     failure='无法读取 DeepSeek API Key，请在「系统设置」中填写或更换后重试。'
     try:
         if channel.write(b'K')!=1:

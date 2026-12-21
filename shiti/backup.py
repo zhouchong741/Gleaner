@@ -1,5 +1,5 @@
 """Desktop-only snapshot scheduling. No session tokens, keys or tools enter a backup."""
-import fcntl
+import platform_io as host
 import hashlib
 import json
 import os
@@ -22,8 +22,8 @@ import archive_guard
 import paper_history
 
 DELAY = 300
-RESTORE_ROOT = Path.home()/'Library/Application Support/拾题备份/恢复'
-STATE_ROOT = Path.home()/'.local/share/gleaner/libraries'
+RESTORE_ROOT = host.LOCAL/'Backups/Restored' if host.WINDOWS else Path.home()/'Library/Application Support/拾题备份/恢复'
+STATE_ROOT = host.LOCAL/'Backups/Libraries' if host.WINDOWS else Path.home()/'.local/share/gleaner/libraries'
 PRIMARY = Path.home()/'.config/gleaner/primary-library'
 PREFIX = 'gleaner-snapshot-'
 SESSION_LIMIT = 4096  # Same maximum as the native Keychain channel.
@@ -51,32 +51,37 @@ def _write(file, value):
 
 
 def _safe_dir(path):
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.resolve() != path or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
+    host.private_directory(path)
+    if path.resolve() != path or not host.private(path):
         raise RuntimeError('请检查本机备份目录权限。')
 
 
 def _device_id(root):
     """Persist one random local identifier, independent of the login or library."""
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = root.stat()
-    if root.resolve() != root or info.st_uid != os.getuid() or info.st_mode & 0o022:
+    if host.WINDOWS and root == STATE_ROOT:
+        _safe_dir(root.parent)
+    host.private_directory(root)
+    if root.resolve() != root or not host.private(root, writable_only=True):
         raise RuntimeError('请检查本机备份目录权限。')
     marker = root/'.device-id'
     if not os.path.lexists(marker):
         # Publish only complete bytes. Concurrent first launches must agree.
-        with tempfile.NamedTemporaryFile(dir=root) as tmp:
-            tmp.write(secrets.token_hex(16).encode())
-            tmp.flush()
-            os.fsync(tmp.fileno())
+        tmp = tempfile.NamedTemporaryFile(dir=root, delete=False)
+        try:
+            with tmp:
+                tmp.write(secrets.token_hex(16).encode())
+                tmp.flush()
+                os.fsync(tmp.fileno())
             try:
                 os.link(tmp.name, marker)
             except FileExistsError:
                 pass
-    fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    fd = host.open_regular(marker, os.O_RDONLY | getattr(os,'O_NONBLOCK',0))
     try:
         info = os.fstat(fd)
-        if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+        if stat.S_ISREG(info.st_mode) and host.private(marker):
             value = os.read(fd, 33)
             if re.fullmatch(b'[a-f0-9]{32}', value):
                 return value.decode('ascii')
@@ -102,6 +107,8 @@ def _account_library(state, result):
 def _entries(folder):
     for item in sorted(folder.iterdir()):
         info = item.lstat()
+        if host.redirected(item):
+            raise RuntimeError(INVALID)
         if stat.S_ISDIR(info.st_mode):
             yield from _entries(item)
         elif not stat.S_ISREG(info.st_mode):
@@ -123,6 +130,8 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
                 continue
             raise RuntimeError(INVALID)
         info = item.lstat()
+        if host.redirected(item):
+            raise RuntimeError(INVALID)
         if item == archive:
             if not stat.S_ISREG(info.st_mode):
                 raise RuntimeError(INVALID)
@@ -234,7 +243,7 @@ def transfer(state, ticket, repo):
     stage = state/(PREFIX+ticket)
     try:
         with (state/'transfer.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            host.exclusive(lock, wait=True)
             task = _read(state/'pending.json')
             if task.get('ticket') != ticket:  # superseded by a newer complete local copy
                 return
@@ -290,13 +299,14 @@ def _session_payload(session):
 
 def _launch(state, ticket, library, session=None):
     # Do not inherit the key socket, current library lock, or the app's stdin/out.
-    env = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', HOME=str(Path.home()), LANG='en_US.UTF-8')
-    args = [sys.executable, '-s', '-E', '-B', str(Path(__file__).resolve()), state.name, ticket, library]
+    env = host.worker_env()
+    args = [sys.executable, '-s', '-E', '-B', '-X', 'utf8', str(Path(__file__).resolve()), state.name, ticket, library]
     payload = None
     if session is not None:
         payload = _session_payload(session)
         args.append('--cloud')
-    proc = subprocess.Popen(args, cwd=state, env=env, start_new_session=True,
+    proc = subprocess.Popen(args, cwd=state, env=env, start_new_session=not host.WINDOWS,
+                            creationflags=subprocess.CREATE_NO_WINDOW if host.WINDOWS else 0,
                             stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if payload:
@@ -441,7 +451,7 @@ class Backups:
             try:
                 pid = pending.get('pid')
                 if type(pid) is int and pid > 1 and self.clock()-pending['started'] < 4200:
-                    os.kill(pid, 0)
+                    host.require_process(pid)
                     self.phase = 'backup'
                     self.message = '正在加密备份…'
                     return

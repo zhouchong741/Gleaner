@@ -55,11 +55,10 @@ cp restic-LICENSE "$pkg/bin/"
 clang -O2 -fobjc-arc -framework AppKit icon.m -o "$work/icon"
 "$work/icon" "$work/Logo.iconset"
 iconutil -c icns -o "$contents/Resources/Shiti.icns" "$work/Logo.iconset"
-cp "$root/index.html" "$pkg/"
-cp "$root/demo"/{bridge.py,design.css,hero.svg,picker.js,print.js,print.css,scrollbars.css,scrollbars.js} "$pkg/demo/"
-cp "$root/ai"/{analyze,cloud,deepseek,editor,ink,layout,operators,prepare,rebuild}.py "$pkg/ai/"
-cp "$root/shiti"/{ai_tasks,archive_guard,scan_recovery,backup,backup_compact,backup_repo,batch,bands,cloud_account,cloud_vault,editor_live,engine,marks,pairing,page_health,page_tx,paper_history,print_fonts,print_geometry,print_layout,recognize,registration,server,source_ai,teacher,teacher_batch,trash}.py "$pkg/shiti/"
-cp "$root/shiti"/{study.js,app.js,backup.js,recovery.js,exam.js,live.js,sources.js,compare.js,desktop.js,print-native.js,original-print.js,source-review.js,practice.js,mix.js,quiz-review.js,print-check.js,quiz-list.js,quiz-view.js,ai-print.js,typeset.js,more.js,live.css,exam.css,sources.css,compare.css,practice.css,mix.css,quiz-view.css,quiz-list.css,more.css,shell.html} "$pkg/shiti/"
+# One explicit payload list for both desktop builds. No data or local config.
+while IFS= read -r resource; do
+  cp "$root/$resource" "$pkg/$resource"
+done < resources.txt
 clang -O2 -fobjc-arc -mmacosx-version-min=14.0 -framework Foundation -framework ImageCaptureCore \
    "$root/shiti/capture.m" -o "$pkg/bin/capture"
 swiftc -O -target "$(uname -m)-apple-macosx14.0" "$root/ai/vision.swift" -o "$pkg/bin/vision"

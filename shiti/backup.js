@@ -50,7 +50,7 @@ const backupUI=(()=>{
   const {configured,enabled,phase,dirty,last,error,message,nextAt}=status
   const when=enabled&&nextAt>Date.now()?date(nextAt):''
   if(account()?.available&&!configured&&!username())return [pending?'正在提交':'未登录',actionError||error||message]
-  if(!configured)return ['未配置',message||error||'请先在这台 Mac 上配置备份位置和凭据。']
+  if(!configured)return ['未配置',message||error||'请先在本机配置备份位置和凭据。']
   if(pending)return ['正在提交','']
   if(actionError)return ['操作失败',actionError,'orange']
   if(phase!=='idle')return [phases[phase]||'处理中',message,'purple']

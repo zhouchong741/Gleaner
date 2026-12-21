@@ -1,7 +1,7 @@
 """Loopback-only application server. Never logs requests, file names, or keys."""
 from __future__ import annotations
 import contextlib
-import fcntl
+import platform_io as host
 import hmac
 import http.client
 import json
@@ -137,10 +137,10 @@ class StoreLease:
                 raise Conflict('拾题资料目录已更换，请退出后重新打开，以载入当前资料。')
             eng.ensure_storage()
             path=HOME/'service.lock'
-            fd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+            fd=host.open_regular(path,os.O_CREAT|os.O_WRONLY)
             new=os.fdopen(fd,'a')
             try:
-                fcntl.flock(new,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                host.exclusive(new)
                 if not os.path.samefile(new.fileno(),path) or STATE.exists() or any(eng.LIB.glob('*/page.json')):
                     raise Conflict('资料目录已变化，请退出后重新打开拾题。')
                 write(SESSION,self.info)
@@ -192,7 +192,7 @@ def perform(kind,params,raw,progress):
         progress('正在使用本机识别记录重建校对页')
         return eng.repair_page(ident,archive()['data'])
     if kind=='crop':
-        progress('Apple Vision 正在重新识别正文')
+        progress('本地 OCR 正在重新识别正文' if host.WINDOWS else 'Apple Vision 正在重新识别正文')
         return eng.prepare(root,params.get('rect'),params.get('angle',0))
     if kind=='recognize':
         return eng.identify(ident,params['sha'],progress,key_channel=key_channel,retry=params.get('retry'),
@@ -363,6 +363,8 @@ def backup_timer(server):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*_):pass
     def send(self,body=b'',mime='application/json; charset=utf-8',status=200):
+        if host.WINDOWS and isinstance(body,dict) and isinstance(body.get('error'),str):
+            body=dict(body,error=body['error'].replace('「图像捕捉」','Windows 扫描应用').replace('这台 Mac','本机').replace('钥匙串','凭据存储'))
         if not isinstance(body,bytes):body=json.dumps(body,ensure_ascii=False,allow_nan=False).encode()
         self.send_response(status)
         self.send_header('Content-Type',mime)
@@ -597,7 +599,7 @@ def existing_session():
         if not (type(port) is int and 1<=port<=65535 and type(pid) is int and pid>1
                 and isinstance(token,str) and re.fullmatch('[a-zA-Z0-9_-]{43}',token)):
             return None
-        os.kill(pid,0)
+        host.require_process(pid)
         with contextlib.closing(http.client.HTTPConnection('127.0.0.1',port,timeout=.65)) as conn:
             conn.request('GET','/'+token+'/ping')
             resp=conn.getresponse()
@@ -619,7 +621,7 @@ def announce(info,owned,desktop):
 
 def watch_parent(server):
     """An unexpected window-host exit must not interrupt a scan or a paid request."""
-    while PARENT_PID!=1 and os.getppid()==PARENT_PID:
+    while host.parent_alive(PARENT_PID):
         time.sleep(.5)
     while True:
         try:
@@ -632,9 +634,11 @@ def watch_parent(server):
 def main():
     global key_channel
     desktop='--desktop' in sys.argv
-    with open(HOME/'service.lock','a',opener=lambda p,flags:os.open(p,flags|os.O_NOFOLLOW,0o600)) as lock,contextlib.ExitStack() as resources:
+    with open(HOME/'service.lock','a',opener=lambda p,flags:host.open_regular(p,flags)) as lock,contextlib.ExitStack() as resources:
         key_channel=None
-        if desktop and '--key-socket' in sys.argv:
+        if desktop and '--host-pipe' in sys.argv:
+            key_channel=resources.enter_context(contextlib.closing(host.HostPipe()))
+        elif desktop and '--key-socket' in sys.argv:
             # The parent passes a private socket as stdin. Move it to a non-inheritable
             # descriptor before launching any scanner, OCR or PDF subprocesses.
             if not stat.S_ISSOCK(os.fstat(0).st_mode):
@@ -645,7 +649,7 @@ def main():
         deadline=time.monotonic()+6
         while True:
             try:
-                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                host.exclusive(lock)
                 break
             except BlockingIOError:
                 active=existing_session()

@@ -70,13 +70,14 @@ def render(pdf_path, page_number, out_path, half='full', rotation=0):
         raise ValueError('请提供 100 MB 以内的 PDF 文件。')
     # PDFium is not thread-safe. Bound each render in an isolated process so
     # bad pages cannot stall the web worker, and do not pass any API secrets.
+    from platform_io import worker_env
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         output = Path(tmp)/'render.png'
         try:
             result = subprocess.run(
                 [sys.executable, '-I', '-B', str(Path(__file__).resolve()), str(source),
                  str(page_number), str(output), half, str(rotation)],
-                env={'PATH':'/usr/bin:/bin', 'TMPDIR':tmp, 'LANG':'en_US.UTF-8'},
+                env=worker_env(tmp),
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45)
         except subprocess.TimeoutExpired:
             raise ValueError('PDF 渲染超时，请单独导出这一页再试。') from None

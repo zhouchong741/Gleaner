@@ -6,6 +6,7 @@ import re
 import shutil
 import tempfile
 import threading
+import platform_io as host
 
 ACTIVE = '.pending-pages'
 LOCK = threading.RLock()
@@ -15,7 +16,12 @@ FILES = {'page.json','teacher.pdf','pdf.png','aligned.png','original.jpg','origi
 
 
 def sync(path):
-    fd = os.open(path,os.O_RDONLY | os.O_NOFOLLOW)
+    if host.WINDOWS and Path(path).is_dir():
+        # CRT _commit cannot flush a directory handle. File data was synced before rename.
+        if host.redirected(path):
+            raise ValueError('资料目录包含链接。')
+        return
+    fd = host.open_regular(path, os.O_RDWR if host.WINDOWS else os.O_RDONLY)
     try:
         os.fsync(fd)
     finally:

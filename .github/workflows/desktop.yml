@@ -1,0 +1,100 @@
+name: Desktop compatibility
+on:
+  push:
+    branches: [codex/windows-support]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - name: Check PowerShell entry points
+        run: |
+          foreach ($script in Get-ChildItem windows/*.ps1) {
+            $issues = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$null,[ref]$issues)
+            if ($issues) { throw $issues }
+          }
+      - name: Prepare isolated Python and Restic
+        run: ./windows/setup.ps1
+      - name: Build desktop, acquisition helper and runtime
+        run: ./windows/build.ps1
+      - name: Test service, simulated scanner, offline OCR, PDFs and shared logic
+        run: ./windows/test.ps1 -NoBuild
+      - name: Open WebView2, scan two samples and close the desktop
+        if: "!cancelled() && hashFiles('output/windows-x64/Gleaner.exe') != ''"
+        run: |
+          $p = Start-Process 'output/windows-x64/Gleaner.exe' -ArgumentList '--mock','--smoke' -PassThru
+          if (!$p.WaitForExit(240000)) { $p.Kill(); throw 'Desktop timed out.' }
+          if ($p.ExitCode) { throw "Desktop smoke test failed ($($p.ExitCode))." }
+      - name: Validate packaging without publishing
+        run: ./windows/package.ps1 -NoBuild
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - name: Prepare standalone CPython and verify local startup
+        run: |
+          uv venv --managed-python --python 3.12 "$RUNNER_TEMP/qa"
+          source "$RUNNER_TEMP/qa/bin/activate"
+          uv pip install --only-binary :all: numpy==2.3.5 pillow==13.0.0 pypdfium2==5.13.0 reportlab==5.1.3
+          cd shiti
+          python -B - <<'PY'
+          from test_desktop import DesktopBackend
+          import sys
+          probe = DesktopBackend()
+          probe.setUp()
+          try:
+              script = "import faulthandler; faulthandler.dump_traceback_later(12); import server; server.main()"
+              proc = probe.launch([sys.executable,'-B','-c',script,'--desktop'])
+              try:
+                  info = probe.hello(proc)
+              except AssertionError:
+                  proc.kill()
+                  _, stderr = proc.communicate(timeout=5)
+                  for line in stderr.decode('utf8','replace').splitlines():
+                      if line.startswith('  File '): print(line)
+                  raise
+              probe.request(info,'quit',{})
+              assert proc.wait(timeout=5) == 0
+          finally:
+              probe.doCleanups()
+          PY
+      - name: Test shared logic and AI with an empty library
+        run: |
+          source "$RUNNER_TEMP/qa/bin/activate"
+          export SHITI_HOME="$(mktemp -d)"
+          python -B -m unittest discover -s shiti
+          python -B -m unittest discover -s ai
+      - name: Compile macOS QA host and workers without any signing identity
+        working-directory: shiti/launcher
+        run: |
+          clang -O2 -fobjc-arc -mmacosx-version-min=14.0 -framework Foundation -framework ImageCaptureCore \
+            ../capture.m -o "$RUNNER_TEMP/capture"
+          for unit in ../../ai/vision ../OriginalImages CloudVault; do
+            swiftc -O -target "$(uname -m)-apple-macosx14.0" "$unit.swift" -o "$RUNNER_TEMP/$(basename "$unit")"
+          done
+          clang -O2 -fobjc-arc -mmacosx-version-min=14.0 -DSHITI_QA=1 \
+            -framework AppKit -framework WebKit -framework UniformTypeIdentifiers -framework PDFKit \
+            -framework ImageCaptureCore -framework Security -framework LocalAuthentication -framework CoreGraphics -framework ImageIO \
+            main.m Print.m Keys.m PaperPDF.m Storage.m -o "$RUNNER_TEMP/Shiti"

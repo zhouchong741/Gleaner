@@ -1,12 +1,16 @@
-// A narrow bridge between the local worksheet and the host Mac window.
+// The host validates the top-level document and owns the privileged actions.
+const windowsDesktop=!!window.chrome?.webview
+const desktopBridge=windowsDesktop?window.chrome.webview:window.webkit?.messageHandlers?.shiti
+const shortcutKey=windowsDesktop?'Ctrl+':'⌘'
+const ocrName=windowsDesktop?'PP-OCR':'Apple Vision'
+const vaultName=windowsDesktop?'凭据存储':'钥匙串'
 function desktopSend(action, fields={}){
- const bridge=window.webkit?.messageHandlers?.shiti
- if(!bridge)return false
- bridge.postMessage({action,...fields})
+ if(!desktopBridge)return false
+ desktopBridge.postMessage({action,...fields})
  return true
 }
 // The secure field and the key itself stay in the native app.
-const nativeKeychain=!!window.webkit?.messageHandlers?.shiti
+const nativeKeychain=!!desktopBridge
 window.shitiKeyStatus=(status,message)=>{
  const badge=$('#keyState')
  if(badge){

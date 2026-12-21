@@ -1,5 +1,6 @@
 """Paper: local preprocessing, scoped cloud inference and offline review."""
 import argparse
+import sys
 from pathlib import Path
 import hashlib
 import re
@@ -24,6 +25,10 @@ def write_json(path, obj):
     path.chmod(0o600)
 
 def vision(path,root):
+    if sys.platform=='win32':
+        helper=HERE.parent/'windows'/'workers'/'ocr.py'
+        return json.loads(subprocess.check_output([sys.executable,'-I','-B','-X','utf8',str(helper),str(path)],
+                          stderr=subprocess.DEVNULL, timeout=80))
     exe=root/'vision'
     source=HERE/'vision.swift'
     # A symlink comes from the host, which already picked a prebuilt or fresh binary.

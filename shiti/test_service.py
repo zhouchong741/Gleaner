@@ -65,7 +65,10 @@ class LocalLibrary(unittest.TestCase):
         self.assertEqual(self.call('save',payload)['rev'],1)
         self.call('save',payload,expected=409)
         self.assertEqual(self.call('library')['data'],payload['data'])
-        self.assertEqual(web.STATE.stat().st_mode&0o777,0o600)
+        if sys.platform == 'win32':
+            self.assertTrue(engine.host.private(web.STATE))
+        else:
+            self.assertEqual(web.STATE.stat().st_mode&0o777,0o600)
 
     def wait_job(self,job):
         for _ in range(200):

@@ -175,6 +175,7 @@ class OriginalError(RuntimeError):
 
 
 def _render_pdf(path,numbers):
+    from platform_io import worker_env
     # Keep PDFium away from the GUI, service locks and backup credentials.
     with path.open('rb') as stream,tempfile.TemporaryDirectory() as tmp:
         if not stream.read(1024).lstrip().startswith(b'%PDF-'):
@@ -183,7 +184,7 @@ def _render_pdf(path,numbers):
         result=subprocess.run([sys.executable,'-I','-B',str(Path(__file__).resolve()),
                                '--check-pdf',json.dumps(sorted(numbers))],
                               stdin=stream,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                              env={'PATH':'/usr/bin:/bin','TMPDIR':tmp,'LANG':'en_US.UTF-8'},
+                              env=worker_env(tmp),
                               timeout=45,check=True)
     return int(result.stdout)
 

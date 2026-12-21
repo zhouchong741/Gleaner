@@ -505,15 +505,15 @@ function storageLocation(){
 }
 function storageSettings(){
  modal('资料存储位置',`<h4>当前目录</h4>${storageLocation()}
- <div class="settings-row"><span>在 Finder 中查看</span>${btn('storageReveal','打开目录','folder','link')}</div>
+ <div class="settings-row"><span>在 ${windowsDesktop?'文件资源管理器':'Finder'} 中查看</span>${btn('storageReveal','打开目录','folder','link')}</div>
  <div class="settings-row"><span>复制当前资料到新位置</span>${btn('storageCopy','复制并切换','','link')}</div>
  <div class="settings-row"><span>打开已有的拾题目录</span>${btn('storageSwitch','切换资料库','','link')}</div>
  <p class="helper">复制时会在所选位置新建 data 文件夹，保留原目录。切换后，两份资料各自独立。请确认备份包含新位置。</p>`,btn('close','完成','','primary'),'small')
 }
 function about(){
- modal('拾题 · 本机运行',`<p>试卷、错题本和复习记录保存在这台 Mac 上。确认识别后，拾题将扫描正文和学科发送给 DeepSeek。已关联原版的页面会自动逐题匹配，另发送原版正文图、已识别的题面文字和选框位置。识别与匹配均按用量计费。${nativeKeychain?'可在「系统设置」管理钥匙串中的 API Key，也可以在识别时临时输入。':'密钥在系统输入框中临时使用。'}</p>
+ modal('拾题 · 本机运行',`<p>试卷、错题本和复习记录保存在本机。确认识别后，拾题将扫描正文和学科发送给 DeepSeek。已关联原版的页面会自动逐题匹配，另发送原版正文图、已识别的题面文字和选框位置。识别与匹配均按用量计费。${nativeKeychain?'可在「系统设置」管理'+vaultName+'中的 API Key，也可以在识别时临时输入。':'密钥在系统输入框中临时使用。'}</p>
  ${storageLocation()}
- <p class="block">关闭窗口后点程序坞的「拾题」图标即可回来。按 ⌘Q 保存并退出。</p>`,btn('quit','退出拾题')+btn('close','知道了','','primary'),'small')
+ <p class="block">${windowsDesktop?'关闭窗口后点任务栏的「拾题」图标即可回来。按 Ctrl+Q 保存并退出。':'关闭窗口后点程序坞的「拾题」图标即可回来。按 ⌘Q 保存并退出。'}</p>`,btn('quit','退出拾题')+btn('close','知道了','','primary'),'small')
 }
 // Discovery is independent of paper edits. Never switch away from a saved
 // endpoint just because the same model appeared on a different transport.
@@ -523,9 +523,22 @@ let scannerTest=null,scannerResult=null,scannerFailureTimer=null
 let scannerAuto=null,scanInProgress=false
 const scannerChanges=new Map()
 const connectionName=d=>({usb:'USB',network:'局域网',local:'本机'})[d.transport]
+// Keep legacy Mac selection in the archive unchanged when opening it on Windows.
+const localDevices={}
+function scannerPrefs(){return windowsDesktop?localDevices:data}
+function rememberScanner(d){
+ scannerPrefs().scanner=d
+ if(windowsDesktop)desktopSend('rememberScanner',{item:d})
+ else save()
+}
+window.shitiWindowsReady=(path,device,autoCheck)=>{
+ shitiStorageReady(path)
+ if(device)localDevices.scanner=device
+ if(autoCheck)startScannerMonitoring()
+}
 function selectedScanner(){
  if(!scannerList)return null
- if(data.scanner)return scannerList.find(d=>d.id===data.scanner.id)||null
+ if(scannerPrefs().scanner)return scannerList.find(d=>d.id===scannerPrefs().scanner.id)||null
  if(scannerList.length===1)return scannerList[0]
  const legacy=scannerList.filter(d=>d.transport==='usb'&&/epson.*L426/i.test(d.name))
  return legacy.length===1?legacy[0]:null
@@ -537,7 +550,7 @@ function currentScannerResult(selected){
 // when the red indicator expires or the discovery cache is refreshed.
 function startScannerMonitoring(){
  if(scannerAuto)return
- scannerAuto={id:data.scanner?.id,pending:!scannerTest&&!scannerResult}
+ scannerAuto={id:scannerPrefs().scanner?.id,pending:!scannerTest&&!scannerResult}
  if(!scanInProgress&&!scannerList)refreshScanners()
  else checkScannerArrival()
 }
@@ -566,7 +579,7 @@ function recordScannerResult(d,ok,message){
  },30000)
 }
 function scannerLabel(){
- const selected=selectedScanner(),d=selected||data.scanner
+ const selected=selectedScanner(),d=selected||scannerPrefs().scanner
  const name=d?.name||'扫描设备'
  if(scannerSearch)return {name,note:'正在搜索…',state:'pending'}
  if(scannerError)return {name,note:'搜索失败 · 重试',state:'error'}
@@ -607,12 +620,12 @@ function updateScanners(){
  if(!list)return
  const selected=selectedScanner()
  const waiting=!!(scannerSearch||scannerTest)
- const missing=data.scanner&&!selected
+ const missing=scannerPrefs().scanner&&!selected
  const result=currentScannerResult(selected)
  const focused=list.contains(document.activeElement)?document.activeElement.dataset.do:null
  list.innerHTML=scannerSearch?'<p>正在搜索 USB 和局域网扫描仪…</p>':
   scannerError?'<p>'+esc(scannerError)+'</p>':
-  (missing?'<p class="missing">未找到上次选择的 '+esc(data.scanner.name)+'（'+connectionName(data.scanner)+'）。请检查连接或选择其他设备。</p>':'')+
+  (missing?'<p class="missing">未找到上次选择的 '+esc(scannerPrefs().scanner.name)+'（'+connectionName(scannerPrefs().scanner)+'）。请检查连接或选择其他设备。</p>':'')+
   (scannerList?.map(d=>{
    const active=d.id===selected?.id
    const same=scannerList.some(o=>o!==d&&o.name===d.name&&o.transport===d.transport)
@@ -620,7 +633,7 @@ function updateScanners(){
    return `<button class="choice" data-do="chooseScanner:${d.id}" aria-pressed="${active}" ${waiting?'disabled':''}>
     ${icon('printer',22)}<div><h4>${esc(d.name)}</h4><small>${detail}</small></div>
     ${active?icon('tick',19):''}</button>`
-  }).join('')||(!missing?'<p>未找到扫描仪。请检查 USB 连接，或确认设备与 Mac 在同一局域网。</p>':''))+
+  }).join('')||(!missing?'<p>未找到扫描仪。请检查 USB 连接，或确认设备与本机在同一局域网。</p>':''))+
   (scannerTest?'<p>正在检测平板和彩色扫描参数…</p>':result?'<p class="test-result">'+esc(result.message)+'</p>':
     selected?'<p>已选择 '+esc(selected.name)+'（'+connectionName(selected)+'）</p>':
     scannerList?.length?'<p>请选择要使用的扫描仪。</p>':'')
@@ -635,7 +648,7 @@ function refreshScanners(force=false){
  scannerError=''
  clearTimeout(scannerFailureTimer)
  if(!scannerResult?.ok)scannerResult=null
- scannerSearch=request('scanners',{preferred:data.scanner?.id}).then(items=>{
+ scannerSearch=request('scanners',{preferred:scannerPrefs().scanner?.id}).then(items=>{
   scannerList=items
   scannerLastSearch=Date.now()
  }).catch(error=>{
@@ -681,7 +694,7 @@ function device(refresh=true){
  const onForm=route==='scan'&&!scanPage
  modal('扫描设备',`<div class="splitrow"><h4>可用设备</h4>${btn('refreshScanners','刷新','reset','link','id="refreshScanners"')}</div>
   <div id="scannerList" role="status"></div>
-  <p class="helper">使用 macOS「图像捕捉」可识别的彩色平板，优先 300 dpi。局域网包括 Wi-Fi 和有线连接。仅支持玻璃平板，不使用自动进纸器。</p>
+  <p class="helper">使用${windowsDesktop?'Windows 扫描驱动':'macOS「图像捕捉」'}可识别的彩色平板，优先 300 dpi。局域网包括 Wi-Fi 和有线连接。仅支持玻璃平板，不使用自动进纸器。</p>
   <p class="helper">「检测连接」只检查所选平板，不会扫描试卷。</p>`,
   btn('testScanner','检测连接','','','id="testScanner"')+(onForm?btn('close','完成','','primary'):btn('go:scan','前往扫描','scan','primary')),'small scanner-dialog')
  if(refresh)refreshScanners()
@@ -691,9 +704,8 @@ function chooseScanner(id){
  const d=scannerList?.find(d=>d.id===id)
  if(!d||scannerTest||scannerSearch)return
  if(scannerResult?.id!==id)scannerResult=null
- data.scanner=d
+ rememberScanner(d)
  scannerClaimed(d)
- save()
  updateScanners()
  $('#scannerList [aria-pressed="true"]')?.focus({preventScroll:true})
 }
@@ -721,7 +733,7 @@ function keyControls(compact=false){
  return `<section class="panel row key-panel" aria-labelledby="keyTitle">
  <span class="tile purple">${icon('key',24)}</span>
  <div class="key-copy"><div class="row"><h3 id="keyTitle">DeepSeek API Key</h3>${badge}</div>
- <p>保存到这台 Mac 的钥匙串，识别时自动使用。也可以不保存，每次识别时临时输入。</p></div>
+ <p>保存到本机${vaultName}，识别时自动使用。也可以不保存，每次识别时临时输入。</p></div>
  <div class="row">${edit}${btn('keyDelete','删除','','','id="keyDelete" aria-label="删除已保存的 API Key" hidden')}</div></section>`
 }
 function settings(){
@@ -733,7 +745,7 @@ function settings(){
  <div class="settings-row">未掌握的题目<select id="days" aria-label="复习间隔">${[1,2,3,7].map(v=>opt(v,v+' 天后再练',data.days)).join('')}</select></div></section>
  <section class="panel">${head('扫描与识别')}
  <div class="settings-row">平板扫描${btn('device','<span data-scanner-name>'+esc(scannerLabel().name)+'</span>'+icon('next',15),'','link')}</div>
- <div class="settings-row">本地文字识别<strong>Apple Vision</strong></div>
+ <div class="settings-row">本地文字识别<strong>${ocrName}</strong></div>
  <div class="settings-row">云端识别<strong>DeepSeek · Flash</strong></div>
  <p class="helper">提交前请核对发送范围。${nativeKeychain?'':'识别时在系统保密输入框临时填写密钥。'}用量可在每页试卷的「识别记录」中查看。</p></section>
  <section class="panel">${head('组卷默认设置')}${formatControls(data)}<small>仅已确认的错题参与组卷。</small></section>
@@ -928,7 +940,7 @@ async function perform(kind,params={},file=null,resume=null){
    scanning=d
    scannerClaimed(d)
    params={...params,scanner:d.id}
-   if(!data.scanner){data.scanner=d;save();await flush()}
+   if(!scannerPrefs().scanner){rememberScanner(d);await flush()}
   }
   const {job}=resume||await request(kind,params,file)
   const result=await watchJob(kind,job,params.group||resume?.group)
@@ -1096,7 +1108,7 @@ async function handleLive(a,k){
    modal('识别记录',`${pageSwitcher(p,recorded,'runInfo')}<h4>${esc(pageName(p))}</h4><p>${esc(p.source)} · ${p.date}</p>
     <div id="taskReceipts" aria-live="polite"></div>
     ${p.questions?`
-    <div class="settings-row">本地 OCR<strong>Apple Vision · ${p.ocr} 个文字区域</strong></div>
+    <div class="settings-row">本地 OCR<strong>${ocrName} · ${p.ocr} 个文字区域</strong></div>
     <div class="settings-row">正文大小<strong>${p.shape.join(' × ')} 像素</strong></div>
     <div class="settings-row">云端识别<strong>${esc(p.model)} · ${p.elapsed} 秒</strong></div>
     <div class="settings-row">输入 / 输出<strong>${usage.prompt_tokens??'未知'} / ${usage.completion_tokens??'未知'} tokens</strong></div>

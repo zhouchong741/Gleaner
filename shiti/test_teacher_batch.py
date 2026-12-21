@@ -112,7 +112,7 @@ class TeacherBatchTests(unittest.TestCase):
             self.assertFalse((root/'pdf.png').exists())
             self.assertFalse((root/'aligned.png').exists())
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'ImageIO requires macOS')
+    @unittest.skipUnless(sys.platform in ('darwin','win32'), 'Requires a desktop image converter')
     def test_image_order_rotation_and_replacement(self):
         pictures = []
         for name, size, color in [('PNG', (240, 360), 'red'), ('JPEG', (400, 240), 'blue')]:

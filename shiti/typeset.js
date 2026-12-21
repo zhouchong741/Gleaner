@@ -98,6 +98,7 @@ function typeInfo(page){
 }
 
 function typeFamily(name){
+ if(windowsDesktop)name=({'Songti SC':'SimSun','Kaiti SC':'KaiTi',STFangsong:'FangSong','Heiti SC':'SimHei','Yuanti SC':'Microsoft YaHei',SimSong:'SimSun'})[name]||name
  return '"'+name+'","Songti SC",serif'
 }
 
