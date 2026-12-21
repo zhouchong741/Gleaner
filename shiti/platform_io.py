@@ -155,14 +155,25 @@ def private(path, *, writable_only=False):
     user = sec.GetTokenInformation(token, sec.TokenUser)[0]
     sd = sec.GetFileSecurity(str(path), sec.OWNER_SECURITY_INFORMATION | sec.DACL_SECURITY_INFORMATION)
     acl = sd.GetSecurityDescriptorDacl()
-    if sd.GetSecurityDescriptorOwner() != user or acl is None:
+    # Elevated processes can assign their token's default owner (Administrators)
+    # to child files. Require the same user to have a direct ACE in that case.
+    owner = sd.GetSecurityDescriptorOwner()
+    if acl is None or owner is None:
         return False
-    permitted = {sec.ConvertSidToStringSid(user), 'S-1-5-18', 'S-1-5-32-544'}
+    admin = 'S-1-5-32-544'
+    if owner != user and not (sec.ConvertSidToStringSid(owner) == admin and
+                              owner == sec.GetTokenInformation(token, sec.TokenOwner)):
+        return False
+    permitted = {sec.ConvertSidToStringSid(user), 'S-1-5-18', admin}
+    user_access = False
     for i in range(acl.GetAceCount()):
         header, mask, *rest = acl.GetAce(i)
-        if header[0] in (0, 5, 9, 11) and mask and sec.ConvertSidToStringSid(rest[-1]) not in permitted:
-            return False
-    return True
+        if header[0] in (0, 5, 9, 11) and mask:
+            if sec.ConvertSidToStringSid(rest[-1]) not in permitted:
+                return False
+            if rest[-1] == user and not header[1] & 8:
+                user_access = True
+    return user_access
 
 
 class HostPipe:

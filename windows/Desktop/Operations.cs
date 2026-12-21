@@ -152,6 +152,7 @@ partial class Desktop
     async Task Smoke()
     {
         // Exercise the packaged runtime, native bridge and a real scan job without physical devices.
+        smokeStage=15;
         var result=await Evaluate("""
           await (async()=>{
             const until=async f=>{for(let i=0;i<500;i++){if(f())return;await new Promise(r=>setTimeout(r,100))}throw Error()}
@@ -160,6 +161,9 @@ partial class Desktop
             go('scan')
             await perform('scan',{title:'验收样卷',subject:'数学',size:'A4'})
             if(catalog.length!==1||!catalog[0].ocr)return 'ocr'
+            const group=catalog[0].id
+            await perform('scan',{group,subject:'数学',size:'A4'})
+            if(catalog.length!==2||catalog.some(p=>!p.ocr||p.group!==group)||!catalog.some(p=>p.part===2))return 'append'
             for(const r of ['papers','book','quiz','date','chart','settings','home']){
               go(r)
               if(!document.querySelector('#view').childElementCount)return r
@@ -168,7 +172,13 @@ partial class Desktop
             return 'ok'
           })()
           """,150);
-        if (result!="ok") { Fail("自检失败。"); return; }
+        if (result!="ok")
+        {
+            smokeStage=result switch { "selection"=>16, "ocr"=>17, "append"=>18, "error"=>19, _=>20 };
+            Fail("自检失败。");
+            return;
+        }
+        smokeStage=21;
         await CloseApp(true);
     }
 }

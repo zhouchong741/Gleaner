@@ -21,12 +21,25 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
+      - name: Check PowerShell entry points
+        run: |
+          foreach ($script in Get-ChildItem windows/*.ps1) {
+            $issues = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$null,[ref]$issues)
+            if ($issues) { throw $issues }
+          }
       - name: Prepare isolated Python and Restic
         run: ./windows/setup.ps1
       - name: Build desktop, acquisition helper and runtime
         run: ./windows/build.ps1
       - name: Test service, simulated scanner, offline OCR, PDFs and shared logic
         run: ./windows/test.ps1 -NoBuild
+      - name: Open WebView2, scan two samples and close the desktop
+        if: "!cancelled() && hashFiles('output/windows-x64/Gleaner.exe') != ''"
+        run: |
+          $p = Start-Process 'output/windows-x64/Gleaner.exe' -ArgumentList '--mock','--smoke' -PassThru
+          if (!$p.WaitForExit(240000)) { $p.Kill(); throw 'Desktop timed out.' }
+          if ($p.ExitCode) { throw "Desktop smoke test failed ($($p.ExitCode))." }
       - name: Validate packaging without publishing
         run: ./windows/package.ps1 -NoBuild
 

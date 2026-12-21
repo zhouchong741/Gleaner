@@ -192,7 +192,7 @@ def perform(kind,params,raw,progress):
         progress('正在使用本机识别记录重建校对页')
         return eng.repair_page(ident,archive()['data'])
     if kind=='crop':
-        progress('Apple Vision 正在重新识别正文')
+        progress('本地 OCR 正在重新识别正文' if host.WINDOWS else 'Apple Vision 正在重新识别正文')
         return eng.prepare(root,params.get('rect'),params.get('angle',0))
     if kind=='recognize':
         return eng.identify(ident,params['sha'],progress,key_channel=key_channel,retry=params.get('retry'),

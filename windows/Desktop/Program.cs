@@ -44,6 +44,7 @@ partial class Desktop : Window
     string home;
     string? origin;
     bool closing, ready, outputBusy, allowClose;
+    int smokeStage=10;
     readonly Dictionary<string,TaskCompletionSource<string>> replies = [];
     CoreWebView2 Core => web.CoreWebView2;
     string SelectedPath => Path.Combine(profile, "library.txt");
@@ -108,6 +109,7 @@ partial class Desktop : Window
         {
             var environment = await CoreWebView2Environment.CreateAsync(null,Path.Combine(profile,"WebView2"));
             await web.EnsureCoreWebView2Async(environment);
+            smokeStage=11;
             Core.Settings.AreDevToolsEnabled=false;
             Core.Settings.AreHostObjectsAllowed=false;
             Core.Settings.IsPasswordAutosaveEnabled=false;
@@ -134,6 +136,7 @@ partial class Desktop : Window
                 },true)
                 """);
             if (mock) Backend.AtomicWrite(Path.Combine(profile,"scenario"),Backend.Utf8.GetBytes("normal"));
+            smokeStage=12;
             await Start(home,File.Exists(SelectedPath) && !mock);
         }
         catch { Fail("无法启动。请检查 WebView2、Python 运行环境以及资料目录是否可用。"); }
@@ -147,7 +150,7 @@ partial class Desktop : Window
         if (allowClose) return;
         allowClose=true;
         if (!smoke) MessageBox.Show(this,reason,"拾题",MessageBoxButton.OK,MessageBoxImage.Error);
-        Application.Current.Shutdown(1);
+        Application.Current.Shutdown(smoke ? smokeStage : 1);
     }
 
     async Task Start(string folder, bool existing)
@@ -167,6 +170,7 @@ partial class Desktop : Window
         current.Stopped += () => { if (!closing && backend==current) Fail("本机服务已停止，请重新打开。"); };
         origin=uri.GetLeftPart(UriPartial.Authority);
         closing=false;
+        smokeStage=13;
         Core.Navigate(uri.AbsoluteUri);
         _ = WatchStartup(current);
     }
@@ -215,6 +219,7 @@ partial class Desktop : Window
             if (closing || backend==null) return;
             if (action is "ready" or "recoveryReady" && !ready)
             {
+                smokeStage=14;
                 ready=true;
                 if (!mock && !string.Equals(home,Path.Combine(profile,"Library"),StringComparison.OrdinalIgnoreCase))
                     Backend.AtomicWrite(SelectedPath,Backend.Utf8.GetBytes(home));

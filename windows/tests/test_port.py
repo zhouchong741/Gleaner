@@ -204,7 +204,7 @@ class Portable(unittest.TestCase):
         with self.assertRaises(ValueError): storage.migrate(source,source/'nested')
 
     def test_process_probe_does_not_terminate_child(self):
-        with subprocess.Popen([sys.executable,'-c','import time; time.sleep(15)']) as child:
+        with subprocess.Popen([sys.executable,'-B','-c','import time; time.sleep(15)']) as child:
             try:
                 platform_io.require_process(child.pid)
                 self.assertIsNone(child.poll())

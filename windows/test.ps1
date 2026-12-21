@@ -22,7 +22,7 @@ try {
     if ($Desktop) {
         $proc = Start-Process "$bin\Gleaner.exe" -ArgumentList '--mock','--smoke' -PassThru
         if (!$proc.WaitForExit(240000)) { $proc.Kill(); throw 'Desktop smoke test timed out.' }
-        if ($proc.ExitCode -ne 0) { throw 'Desktop smoke test failed.' }
+        if ($proc.ExitCode -ne 0) { throw "Desktop smoke test failed ($($proc.ExitCode))." }
     }
 } finally {
     Pop-Location
