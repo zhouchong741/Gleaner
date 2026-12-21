@@ -53,7 +53,7 @@ async function printImage(img){
 async function shitiPreparePrint(boxes,options,pdf){
  if(!boxes.length){toast('请先选择题目');return}
  if(shitiPrintJob){toast('正在准备打印，请稍候');return}
- if(!window.webkit?.messageHandlers?.shiti){
+ if(!desktopBridge){
   $('#prints').innerHTML=printMarkup(boxes,options)
   window.print()
   return
@@ -103,7 +103,7 @@ async function shitiPreparePrint(boxes,options,pdf){
    .sheet-figure>svg{display:block;width:100%;height:100%;overflow:hidden}
    </style></head><body><svg style="position:absolute" width="0" height="0"><defs>${defs}</defs></svg>${hidden.innerHTML}</body></html>`
   shitiPrintJob={html,count,title:String(options.title||'错题重练')}
-  window.webkit.messageHandlers.shiti.postMessage({action:'print',pdf:!!pdf})
+  desktopSend('print',{pdf:!!pdf})
  }catch(error){shitiFinishPrint();showError(error)}
  finally{clearTimeout(notice)}
 }

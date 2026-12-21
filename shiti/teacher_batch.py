@@ -69,7 +69,7 @@ def _inspect(number=None, **source):
             result = subprocess.run(
                 [sys.executable, '-I', '-B', str(Path(__file__).resolve()), *args],
                 **source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15 if number else 45,
-                env={'PATH':'/usr/bin:/bin', 'TMPDIR':tmp, 'LANG':'en_US.UTF-8'})
+                env=worker_env(tmp))
         except subprocess.TimeoutExpired:
             raise ValueError('读取 PDF 超时，请单独导出本卷再试。') from None
     if result.returncode == 0:
@@ -100,6 +100,8 @@ if __name__ == '__main__':
 
 
 import engine as eng
+import platform_io
+from platform_io import worker_env
 import page_tx
 import teacher
 
@@ -116,7 +118,8 @@ def images_pdf(raw, sizes):
             or any(type(n) is not int or n <= 0 for n in sizes)
             or sum(sizes) != len(raw) or len(raw) > 100 * 1024**2):
         raise ValueError(f'请选择 1 至 {MAX_PAGES} 张有效图片，合计不超过 100 MB。')
-    tool = eng.native('original-images')
+    tool = ([sys.executable,'-I','-B','-X','utf8',str(platform_io.WORKERS/'documents.py'),'images']
+            if platform_io.WINDOWS else [eng.native('original-images')])
     with tempfile.TemporaryDirectory() as work:
         dest = Path(work)/'original.pdf'
         inputs = []
@@ -129,7 +132,7 @@ def images_pdf(raw, sizes):
             inputs.append(path)
         try:
             status = subprocess.run(
-                [tool, dest, *inputs], env={'PATH':'/usr/bin:/bin','TMPDIR':work,'LANG':'en_US.UTF-8'},
+                [*tool, dest, *inputs], env=worker_env(work),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=90)
         except subprocess.TimeoutExpired:
             raise ValueError('处理图片超时，请减少图片数量或缩小图片后重试。') from None

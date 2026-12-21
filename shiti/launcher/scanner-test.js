@@ -38,12 +38,12 @@ window.fetch=async (url,options={})=>{
  throw Error('unexpected call')
 }
 try{
- check(!catalog.length&&!data.scanner,'empty QA library required')
+ check(!catalog.length&&!scannerPrefs().scanner,'empty QA library required')
  dot('idle','initial')
- data.scanner=network
+ scannerPrefs().scanner=network
  nav()
  dot('idle','saved preference before discovery')
- delete data.scanner
+ delete scannerPrefs().scanner
  desktopCommand('scan')
  dot('pending','search')
  hit('[data-do="startScan"]')
@@ -138,7 +138,7 @@ try{
  $('#paperName').dispatchEvent(new Event('input',{bubbles:true}))
  await flush()
  loadLibrary(await request('library'))
- check(data.scanner.id===network.id&&$('#scanDevice').textContent.includes('局域网'),'persistence')
+ check(scannerPrefs().scanner.id===network.id&&$('#scanDevice').textContent.includes('局域网'),'persistence')
  const before=discovery
  await refreshScanners()
  check(discovery===before,'reuse recent discovery')
@@ -166,7 +166,7 @@ try{
  dot('error','connection failed during scan')
  hit('.task-error .modfoot [data-do="close"]')
  devices=[other]
- delete data.scanner
+ delete scannerPrefs().scanner
  await refreshScanners(true)
  check(selectedScanner()?.id===other.id&&$('#scanDevice h4').textContent===other.name,'single generic device')
  check(!$('#scanDevice i')&&!$('#rail .device b i'),'escaped scan page')

@@ -27,6 +27,9 @@ async function exercise(kind){
    if(finish)return reply({...state,status:'error',message:'本地测试失败提示'})
    return reply(reads===1?state:{...state,message:'已恢复读取同一任务'})
   }
+  // After a terminal recognition error, reload the persisted retry state.
+  if(finish&&!resume&&url===apiRoot+'library'&&options.method==='POST')
+   return reply({rev:0,data:{},library:[]})
   unexpected++
   throw Error('unexpected test request')
  }

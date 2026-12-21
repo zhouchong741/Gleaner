@@ -12,7 +12,7 @@ import cloud_vault as vault
 from backup_repo import Repository
 
 ORIGIN = 'https://gleaner.touye.me'
-RESTIC = Path(__file__).resolve().parent.parent/'bin'/'restic'
+from platform_io import RESTIC, WINDOWS
 INVALID = '云端响应无效，请稍后重试。'
 EXPIRED = '云端登录已失效，请重新登录。'
 USERNAME = r'[a-z0-9_-]{3,32}'
@@ -79,7 +79,7 @@ def _derive(username, password):
 
 def login(username, password):
     auth, key = _derive(username, password)
-    name = ''.join(c for c in platform.node() if c.isprintable()).strip()[:80] or 'Mac'
+    name = ''.join(c for c in platform.node() if c.isprintable()).strip()[:80] or ('Windows' if WINDOWS else 'Mac')
     data = _call('login', dict(username=username, auth=auth, device=name))
     token = data.get('token')
     if not _matches('[a-f0-9]{64}', token):
@@ -144,7 +144,7 @@ class CloudRepository(Repository):
 
     def _command(self):
         url = 'rest:' + ORIGIN + '/store/' + self.session['username'] + '/'
-        return [str(self._binary), '--json', '--no-cache', '-r', url, '-p', '/dev/stdin']
+        return [str(self._binary), '--json', '--no-cache', '-r', url] + ([] if WINDOWS else ['-p', '/dev/stdin'])
 
     def _credentials(self, env):
         # Use the system HTTPS proxy even in the worker's sanitized environment.
@@ -153,6 +153,10 @@ class CloudRepository(Repository):
             env['HTTPS_PROXY'] = proxy
         env.update(RESTIC_REST_USERNAME=self.session['username'],
                    RESTIC_REST_PASSWORD=self.session['token'])
+        if WINDOWS:
+            # Restic on Windows has no /dev/stdin. Limit this to its clean child environment.
+            env['RESTIC_PASSWORD'] = self.session['secret']
+            return None
         return (self.session['secret']+'\n').encode()
 
     def _run(self, *args, **kwargs):

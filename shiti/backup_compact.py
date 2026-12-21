@@ -6,6 +6,7 @@ Omit a file only after reproducing its exact bytes from the retained inputs.
 import base64
 import hashlib
 import io
+import platform_io as host
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ def inventory(folder):
     """Include empty directories and unknown files. Never follow a link."""
     entries = {}
     def visit(path):
+        if host.redirected(path):raise ValueError
         mode = path.lstat().st_mode
         name = path.relative_to(folder).as_posix()
         if stat.S_ISDIR(mode):

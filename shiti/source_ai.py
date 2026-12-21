@@ -34,7 +34,7 @@ def _image(source, rows, dest):
     page=Image.new('RGB',(w+pad*2,h+top),'#edf4ff')
     page.paste(image,(pad,top))
     draw=ImageDraw.Draw(page)
-    font=ImageFont.truetype('/System/Library/Fonts/Helvetica.ttc',24)
+    font=ImageFont.truetype('arial.ttf' if eng.host.WINDOWS else '/System/Library/Fonts/Helvetica.ttc',24)
     color='#1153b1'
     last=0
     for idx,(first,end) in enumerate(rows,1):

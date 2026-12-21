@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import select
+import platform_io as host
 import subprocess
 import threading
 import time
@@ -31,6 +32,8 @@ def derive(username, password, recovery=False):
 def _crypt(op, key, value):
     if not isinstance(key, bytes) or len(key) != 32 or not 0 < len(value) <= 3072:
         raise ValueError(_ENVELOPE_ERROR)
+    if host.WINDOWS:
+        return _windows_crypt(op, key, value)
     payload = json.dumps(dict(op=op, key=base64.b64encode(key).decode('ascii'),
                               value=base64.b64encode(value).decode('ascii'))).encode()
     try:
@@ -43,6 +46,23 @@ def _crypt(op, key, value):
         return result
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
         raise RuntimeError(_ENVELOPE_ERROR) from None
+
+
+def _windows_crypt(op, key, value):
+    # Match CryptoKit's combined representation and authenticated context.
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.exceptions import InvalidTag
+    import secrets
+    context = b'local.paper.shiti.repository.v1'
+    try:
+        if op == 'seal':
+            nonce = secrets.token_bytes(12)
+            return nonce + AESGCM(key).encrypt(nonce, value, context)
+        if op == 'open' and len(value) > 28:
+            return AESGCM(key).decrypt(value[:12], value[12:], context)
+    except (ValueError, InvalidTag):
+        pass
+    raise RuntimeError(_ENVELOPE_ERROR)
 
 
 def wrap(key, secret):
@@ -83,6 +103,10 @@ def _exchange(request):
                 raise OSError
             deadline = time.monotonic() + 2
             line = bytearray()
+            if isinstance(stream, host.HostPipe):
+                line.extend(stream.readline(8192, deadline))
+                if not line.endswith(b'\n'):
+                    raise OSError()
             while not line.endswith(b'\n'):
                 wait = deadline - time.monotonic()
                 if len(line) >= 8192 or wait <= 0 or not select.select([stream], [], [], wait)[0]:

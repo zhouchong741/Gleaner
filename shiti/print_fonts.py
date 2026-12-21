@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+import os
 from threading import Lock
 
 import numpy as np
@@ -26,6 +27,17 @@ def _fonts():
     Never assume the first TTC index is the Simplified Chinese regular face.
     No fonts are downloaded, copied into the archive, or sent with a print job.
     """
+    if os.name == 'nt':
+        base = Path(os.environ['WINDIR'])/'Fonts'
+        faces = {'Kaiti SC':'simkai.ttf','Songti SC':'simsun.ttc','STFangsong':'simfang.ttf',
+                 'Heiti SC':'simhei.ttf','Times New Roman':'times.ttf','Arial':'arial.ttf'}
+        result = {}
+        for name, filename in faces.items():
+            try:
+                result[name] = ImageFont.truetype(str(base/filename),68,layout_engine=ImageFont.Layout.BASIC)
+            except OSError:
+                continue
+        return result
     base = Path('/System/Library')
     directories = [base/'Fonts', base/'Fonts/Supplemental']
     try:

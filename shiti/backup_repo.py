@@ -2,7 +2,8 @@
 from datetime import datetime
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import platform_io as host
 import re
 import shlex
 import signal
@@ -11,6 +12,7 @@ import subprocess
 
 from backup_compact import MANIFEST
 
+# Existing clients filter on this wire identifier. Device isolation is the library tag.
 _HOST = 'gleaner-mac'
 _TAG = 'gleaner'
 _GROUP = ('--group-by', 'host,tags')
@@ -42,15 +44,22 @@ def _snapshot(item):
     paths = item.get('paths')
     if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
         return None
-    names = [Path(p).name for p in paths]
+    # Snapshot metadata uses the producer's paths, never local destinations.
+    if not paths:
+        return None
+    flavor = PureWindowsPath if re.match(r'^[A-Za-z]:[\\/]', paths[0]) else PurePosixPath
+    if any(not flavor(p).is_absolute() or '\0' in p or (flavor is PurePosixPath and '\\' in p)
+           for p in paths):
+        return None
+    names = [flavor(p).name for p in paths]
     required = {'archive.json', 'papers'}
     if (len(names) != len(set(names)) or not required.issubset(names)
             or set(names) - required - {'废纸篓', MANIFEST}):
         return None
-    parent = Path(paths[0]).parent
+    parent = flavor(paths[0]).parent
     if (not parent.is_absolute() or '..' in parent.parts or
             not re.fullmatch('gleaner-snapshot-[A-Za-z0-9_-]+', parent.name) or
-            any(Path(p).parent != parent for p in paths)):
+            any(flavor(p).parent != parent for p in paths)):
         return None
     try:
         ident, stamp = item['id'], item['time']
@@ -84,15 +93,14 @@ class Repository:
         self._tags = [_TAG] + (['library-' + library] if library else [])
         self._home = Path.home()
         self._config = self._home / '.config/gleaner'
-        self._binary = self._home / '.local/share/gleaner/restic'
+        self._binary = host.RESTIC if host.WINDOWS else self._home / '.local/share/gleaner/restic'
 
     def configured(self):
         try:
             for entry in (self._binary, self._config/'ssh_config', self._config/'restic-password',
                           self._config/'backup_ed25519', self._config/'known_hosts'):
                 info = entry.lstat()
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                        or info.st_mode & 0o077 or not info.st_size or not os.access(entry, os.R_OK)):
+                if (not stat.S_ISREG(info.st_mode) or (entry != self._binary or not host.WINDOWS) and not host.private(entry) or not info.st_size or not os.access(entry, os.R_OK)):
                     return False
             return os.access(self._binary, os.X_OK)
         except OSError:
@@ -109,10 +117,11 @@ class Repository:
         if not self.configured():
             raise RuntimeError('请先在这台 Mac 配置备份工具、密钥和连接信息。')
         # Avoid inheriting alternate Restic targets/credentials or the app's own secrets.
-        env = dict(HOME=str(self._home), PATH='/usr/bin:/bin:/usr/sbin:/sbin', LANG='en_US.UTF-8')
+        env = host.worker_env()
+        env['HOME'] = str(self._home)
         password = self._credentials(env)
         try:
-            with subprocess.Popen([*self._command(), *args], env=env, cwd=cwd, start_new_session=True,
+            with subprocess.Popen([*self._command(), *args], env=env, cwd=cwd, start_new_session=not host.WINDOWS,
                                   stdin=subprocess.PIPE if password else subprocess.DEVNULL,
                                   stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL) as child:
@@ -121,7 +130,13 @@ class Repository:
                 except subprocess.TimeoutExpired:
                     # Kill the SSH helper too, including when it still holds the pipe open.
                     try:
-                        os.killpg(child.pid, signal.SIGKILL)
+                        if host.WINDOWS:
+                            subprocess.run([str(Path(env['SYSTEMROOT'])/'System32/taskkill.exe'),
+                                            '/PID', str(child.pid), '/T', '/F'], timeout=5,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            child.kill()
+                        else:
+                            os.killpg(child.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     raise RuntimeError('备份服务连接超时，请检查网络后重试。') from None
@@ -181,8 +196,7 @@ class Repository:
         dest = Path(destination)
         try:
             info = dest.lstat()
-            if (not dest.is_absolute() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077 or any(dest.iterdir())):
+            if (not dest.is_absolute() or not stat.S_ISDIR(info.st_mode) or not host.private(dest) or any(dest.iterdir())):
                 raise ValueError
         except (OSError, ValueError):
             raise RuntimeError('请使用空的专用恢复目录，原有资料不会被覆盖。') from None

@@ -2,8 +2,8 @@
 // confirmation changes or changes to the user's quiz selection on export.
 function outputButtons(pdf,print,enabled=true,ids=false){
  const props=(id,title)=>(enabled?'':'disabled ')+(ids?'id="'+id+'" ':'')+'title="'+title+'"'
- return btn(pdf,'导出 PDF','file','output-pdf',props('pdfExport','保存 A4 练习卷 · ⌘S'))+
-        btn(print,'直接打印','printer','primary output-print',props('print','打开系统打印窗口 · ⌘P'))
+ return btn(pdf,'导出 PDF','file','output-pdf',props('pdfExport','保存 A4 练习卷 · '+shortcutKey+'S'))+
+        btn(print,'直接打印','printer','primary output-print',props('print','打开系统打印窗口 · '+shortcutKey+'P'))
 }
 function originalPlan(p,items){
  return {boxes:items,options:{title:p.subject+'错题重练 · 原版 '+items.length+' 题',originalOnly:true}}
@@ -58,7 +58,7 @@ function examOutputs(p,plan){
 }
 function askRestorePicks(){
  if(busy||route!=='spark'||$('.dialog'))return
- modal('恢复本页预选？','<p>将恢复 AI 最初选出的题目。本页手动增删、调整的选框和确认状态会重置，可用 ⌘Z 撤销。</p>',
+ modal('恢复本页预选？','<p>将恢复 AI 最初选出的题目。本页手动增删、调整的选框和确认状态会重置，可用 '+shortcutKey+'Z 撤销。</p>',
   btn('close','取消')+btn('restorePicks','恢复预选','reset','primary'),'small restore-picks')
  $('.restore-picks').dataset.page=current.id
 }

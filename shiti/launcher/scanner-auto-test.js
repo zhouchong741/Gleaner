@@ -42,8 +42,8 @@ request=async(op,params)=>{
  throw Error('unexpected '+op)
 }
 try{
- check(!catalog.length&&!data.scanner&&!dirty,'requires isolated empty library')
- data.scanner=usb
+ check(!catalog.length&&!scannerPrefs().scanner&&!dirty,'requires isolated empty library')
+ scannerPrefs().scanner=usb
  startScannerMonitoring()
  startScannerMonitoring()
  check(lists===1&&!tests&&!busy&&route==='home'&&dot()==='pending','nonblocking startup')
