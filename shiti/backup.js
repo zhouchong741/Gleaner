@@ -64,7 +64,7 @@ const backupUI=(()=>{
   if($('#backupPanel')){
    text($('#backupBadge'),label)
    $('#backupBadge').className='tag '+color
-   text($('#backupLast'),last?'最近备份　'+date(last.time)+' · '+size(last.size):'上传前会加密试卷和错题记录')
+   text($('#backupLast'),last?'最近备份　'+date(last.time)+' · '+size(last.size)+(last.compact?' · 精简备份':''):'上传前会加密试卷和错题记录')
    const counts=last&&status.summary
    $('#backupCounts').hidden=!counts
    text($('#backupCounts'),counts?counts.papers+' 份试卷 · '+counts.pages+' 页 · '+counts.boxes+' 道错题 · '+counts.reviews+' 条核对记录 · '+counts.attachments+' 页原卷':'')
@@ -130,7 +130,7 @@ const backupUI=(()=>{
  function confirmRestore(item){
   modal('恢复到新目录？',`<h4>${esc(date(item.time))} · ${esc(size(item.size))}</h4>
    <p>${esc(item.source||'资料库')} · 备份编号 ${esc(item.id.slice(0,8))}</p>
-   <p class="block">确认后下载并解密这份备份。恢复会创建独立的资料库，保留当前资料，完成后可自行选择是否切换。</p>
+   <p class="block">确认后下载并解密这份备份。${item.compact?'拾题会重建省略的文件并逐一校验。':''}恢复会创建独立的资料库，保留当前资料，完成后可自行选择是否切换。</p>
    <p class="helper">切换后，新目录的自动备份默认暂停，可在设置中重新开启。</p>
    <p class="backup-error" id="backupConfirmNotice" role="status"></p>`,
    btn('backupBack','取消')+btn('backupRestore:'+item.id,'确认恢复','','primary'),'small backup-confirm')
@@ -140,7 +140,8 @@ const backupUI=(()=>{
   const action=auto?'backupEnable':'backupUpload'
   const detail=auto?'当前未上传的改动和以后的修改会在最后一次更改 5 分钟后自动上传。退出时也会尝试上传，失败后会自动重试。':'本次会将当前资料库加密后上传到云端。'+(status.enabled?'':'本次上传不会开启自动备份。')
   modal(auto?'开启自动云端备份？':'上传当前资料库？',
-   `<p>${detail}</p><p class="block">新备份通过校验后会替换此资料库在云端的上一份备份。</p>`,
+   `<p>${detail}</p><p class="block">新备份通过校验后会替换此资料库在云端的上一份备份。</p>
+    <p class="helper">只精简上传副本，本机资料不变。恢复精简备份需要拾题 1.15.6 或更新版本。</p>`,
    btn('close','取消')+btn(action,auto?'确认开启':'确认上传','','primary'),'small backup-consent')
   $('.backup-consent .modfoot [data-do="close"]').focus()
  }

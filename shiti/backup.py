@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 
+import backup_compact
 from backup_repo import Repository
 import page_health
 import archive_guard
@@ -212,8 +213,11 @@ def transfer(state, ticket, repo):
                         or not keys.issuperset(result.get('recordKeys',[]))):
                     raise RuntimeError(ROLLBACK)
                 index = checked_index(archive, verified, result, task)
-                snapshot = repo.backup(stage)
                 if before != fingerprint(stage,verify=False):
+                    raise RuntimeError(INVALID)
+                packed = backup_compact.pack(stage)
+                snapshot = repo.backup(stage)
+                if packed != backup_compact.inventory(stage):
                     raise RuntimeError(INVALID)
                 result.update(signature=task['signature'], last=snapshot, verified=verified,
                               records=records,recordKeys=sorted(keys), **index)
@@ -247,8 +251,9 @@ def restore_copy(repo, snapshot_id, root):
         stage = Path(work)/'data'
         stage.mkdir(mode=0o700)
         repo.restore(snapshot_id, stage)
-        if set(p.name for p in stage.iterdir()) - {'papers', 'archive.json', '废纸篓'}:
+        if set(p.name for p in stage.iterdir()) - {'papers', 'archive.json', '废纸篓', backup_compact.MANIFEST}:
             raise RuntimeError(INVALID)
+        backup_compact.expand(stage)
         fingerprint(stage)
         if os.path.lexists(target):
             raise RuntimeError('恢复目录已存在，已停止本次恢复。')

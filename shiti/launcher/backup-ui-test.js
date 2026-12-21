@@ -12,7 +12,7 @@ const hit=selector=>{
  check(el&&!el.disabled&&el.getClientRects().length,'unavailable '+selector.slice(0,32))
  el.click()
 }
-const last={id:'1'.repeat(64),time:'2026-11-17T11:28:00Z',size:5242880,source:'当前资料库'}
+const last={id:'1'.repeat(64),time:'2026-11-17T11:28:00Z',size:5242880,source:'当前资料库',compact:true}
 const otherLibrary={...last,id:'2'.repeat(64),time:'2026-10-18T08:30:00Z',source:'其他资料库'}
 const previous={...last,id:'3'.repeat(64),time:'2026-09-12T08:00:00Z'}
 const state={configured:false,enabled:false,dirty:true,phase:'idle',message:'',error:'',nextAt:0,
@@ -71,7 +71,7 @@ try{
  check($('.backup-consent')&&!changes.length&&toggle()==='false','enable confirmation')
  hit('.backup-consent .modfoot [data-do="close"]')
  hit('#backupNow')
- check($('.backup-consent')&&!changes.length,'manual confirmation')
+ check($('.backup-consent').textContent.includes('1.15.6')&&!changes.length,'manual confirmation')
  hit('.backup-consent .modfoot [data-do="close"]')
  check(!changes.length,'cancel uploads')
  hit('#backupNow')
@@ -84,6 +84,7 @@ try{
  hit('#backupNow')
  hit('.backup-consent .primary')
  await until(()=>badge()==='已备份'&&idle(),'manual backup with automation off')
+ check($('#backupLast').textContent.includes('精简备份'),'compact snapshot')
  check($('#backupLast').textContent.includes('5.0 MB')&&$('#backupLast').textContent.includes('2026-11-'),'latest snapshot')
  check($('#backupPanel').textContent.includes('旧备份未清理')&&$('#backupPanel').textContent.includes('重试'),'cleanup retry notice')
  hit('#backupHistory')
@@ -95,6 +96,7 @@ try{
  hit('#backupRefresh')
  await until(released,'refresh')
  hit('.backup-version:last-child')
+ check($('.backup-confirm').textContent.includes('逐一校验'),'compact restore')
  check(!changes.some(r=>r.name==='backupRestore')&&$('.backup-confirm').textContent.includes('保留当前资料'),'restore confirmation')
  hit('[data-do="backupBack"]')
  check(!sent.length&&!changes.some(r=>r.name==='backupRestore'),'cancel')

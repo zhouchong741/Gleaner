@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from backup_repo import Repository
+from backup_repo import MANIFEST, Repository
 
 
 def record(number, library='', **overrides):
@@ -102,6 +102,28 @@ class BackupRepoTests(unittest.TestCase):
             repo.backup(stage)
         self.assertIn('--force', repo._run.call_args_list[1].args)
         self.assertIn('gleaner,library-' + self.library, repo._run.call_args_list[1].args)
+
+    def test_compact_snapshot_requires_manifest_and_matching_size(self):
+        stage = self.home/'gleaner-snapshot-temp'
+        stage.mkdir()
+        (stage/'papers').mkdir()
+        (stage/'archive.json').write_bytes(b'{}')
+        (stage/MANIFEST).write_bytes(b'{}')
+        row = record(1, summary=dict(total_bytes_processed=4))
+        reply = wire(dict(message_type='summary', snapshot_id=row['id']))
+        compact = dict(row, paths=row['paths']+[str(Path(row['paths'][0]).parent/MANIFEST)])
+        for wrong in (row, dict(compact, summary=dict(total_bytes_processed=3))):
+            self.run.side_effect = [wire([]), reply, wire([wrong])]
+            with self.assertRaises(RuntimeError):
+                self.repo.backup(stage)
+        self.run.side_effect = [wire([]), reply, wire([compact])]
+        self.assertTrue(self.repo.backup(stage)['compact'])
+        self.assertIn(MANIFEST, self.run.call_args_list[-2].args)
+        dest = self.home/'restored'
+        dest.mkdir(mode=0o700)
+        self.run.side_effect = [wire([compact]), b'']
+        with self.assertRaisesRegex(RuntimeError, '清单'):
+            self.repo.restore(row['id'], dest)
 
     def test_restore_full_id_and_empty_private_target(self):
         row = record(1, self.library)

@@ -9,6 +9,8 @@ import signal
 import stat
 import subprocess
 
+from backup_compact import MANIFEST
+
 _HOST = 'gleaner-mac'
 _TAG = 'gleaner'
 _GROUP = ('--group-by', 'host,tags')
@@ -41,7 +43,9 @@ def _snapshot(item):
     if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
         return None
     names = [Path(p).name for p in paths]
-    if sorted(names) not in (['archive.json', 'papers'], ['archive.json', 'papers', '废纸篓']):
+    required = {'archive.json', 'papers'}
+    if (len(names) != len(set(names)) or not required.issubset(names)
+            or set(names) - required - {'废纸篓', MANIFEST}):
         return None
     parent = Path(paths[0]).parent
     if (not parent.is_absolute() or '..' in parent.parts or
@@ -56,7 +60,10 @@ def _snapshot(item):
         _timestamp(stamp)
     except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
         raise RuntimeError(_BAD_REPLY) from None
-    return dict(id=ident, time=stamp, size=size, library=library)
+    row = dict(id=ident, time=stamp, size=size, library=library)
+    if MANIFEST in names:
+        row['compact'] = True
+    return row
 
 
 def _array(raw):
@@ -132,11 +139,17 @@ class Repository:
         items = ['archive.json', 'papers']
         if os.path.lexists(stage/'废纸篓'):
             items.append('废纸篓')
+        if os.path.lexists(stage/MANIFEST):
+            items.append(MANIFEST)
         if (not stage.is_absolute() or stage.is_symlink() or
                 not re.fullmatch('gleaner-snapshot-[A-Za-z0-9_-]+', stage.name) or
                 any((stage/name).is_symlink() for name in items) or
-                not (stage/'archive.json').is_file() or not all((stage/name).is_dir() for name in items[1:])):
+                not all((stage/name).is_file() if name in ('archive.json', MANIFEST)
+                        else (stage/name).is_dir() for name in items)):
             raise RuntimeError('本机备份副本不完整，请重新创建。')
+        if MANIFEST in items:
+            # A successful command must also account for every compact byte.
+            expected_size = sum(p.stat().st_size for p in stage.rglob('*') if p.is_file())
         previous = self._current()
         parent = ['--parent', previous[0]['id']] if previous else ['--force']
         raw = self._run('backup', '--host', _HOST, '--tag', ','.join(self._tags), *_GROUP,
@@ -146,15 +159,19 @@ class Repository:
             if summary.get('message_type') == 'summary':
                 ident = summary['snapshot_id']
                 for row in self._current():
-                    if row['id'] == ident:
+                    if row['id'] == ident and row.get('compact', False) == (MANIFEST in items):
+                        if MANIFEST in items and row['size'] != expected_size:
+                            raise RuntimeError('远端备份大小与本机副本不符，已保留原备份。')
                         return row
         except (ValueError, IndexError, KeyError, AttributeError):
             pass
         raise RuntimeError(_BAD_REPLY)
 
     def restore(self, snapshot_id, destination):
-        if (not isinstance(snapshot_id, str) or not re.fullmatch('[a-f0-9]{64}', snapshot_id)
-                or not any(row['id'] == snapshot_id for row in self.snapshots())):
+        if not isinstance(snapshot_id, str) or not re.fullmatch('[a-f0-9]{64}', snapshot_id):
+            raise RuntimeError('未找到指定备份，请刷新后重新选择。')
+        row = next((row for row in self.snapshots() if row['id'] == snapshot_id), None)
+        if row is None:
             raise RuntimeError('未找到指定备份，请刷新后重新选择。')
         dest = Path(destination)
         try:
@@ -165,6 +182,8 @@ class Repository:
         except (OSError, ValueError):
             raise RuntimeError('请使用空的专用恢复目录，原有资料不会被覆盖。') from None
         self._run('restore', snapshot_id, '--verify', '--overwrite', 'never', '--target', str(dest), timeout=1800)
+        if row.get('compact', False) != os.path.lexists(dest/MANIFEST):
+            raise RuntimeError('备份清单与快照不符，未恢复资料。')
 
     def retain(self, verified_id):
         """Keep the verified upload. Never infer a deletion target from a path or short ID."""
