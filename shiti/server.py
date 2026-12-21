@@ -24,6 +24,8 @@ try:
     import archive_guard
     import scan_recovery
     import backup
+    import cloud_account
+    import cloud_vault
     import page_tx
     import paper_history
     import trash
@@ -240,12 +242,107 @@ def start_job(kind,params,raw,backups=None):
     threading.Thread(target=work,daemon=True).start()
     return dict(job=jid)
 
+ACCOUNT_OPS = {'cloudLogin', 'cloudLogout', 'cloudChange', 'cloudReset', 'cloudDevices', 'cloudRevoke'}
+
+
+def backup_status(server, status=None):
+    if status is None:
+        status = server.backups.status() if getattr(server, 'backups', None) else backup.unavailable()
+    if getattr(server, 'accounts', False):
+        user = (server.cloud_session or {}).get('username', '')
+        status['account'] = dict(available=True, username=user, legacy=not user and status['configured'],
+                                 destinationId=server.destination_id)
+        if server.account_error:
+            status['error'] = server.account_error
+    return status
+
+
+def open_backups(server):
+    server.accounts = os.environ.get('SHITI_ACCOUNT') == '1'
+    server.account_busy = False
+    server.account_error = ''
+    server.destination_id = secrets.token_hex(16)
+    server.cloud_session = None
+    if server.accounts:
+        cloud_vault.set_channel(key_channel)
+        try:
+            session = cloud_vault.read_session()
+            if session is not None:
+                server.cloud_session = cloud_account.check_session(session)
+        except RuntimeError as exc:
+            # A locked Keychain must never silently switch the upload destination.
+            server.account_error = str(exc)
+            return
+    server.backups = backup.Backups(HOME, MUTEX, strict=eng.REQUIRE_HOME, session=server.cloud_session)
+
+
+def account_action(server, op, params):
+    with MUTEX:
+        if not getattr(server, 'accounts', False) or not isinstance(params, dict):
+            raise ValueError('请在正式版中管理云端账号。')
+        server.lease.check()
+        if getattr(server, 'stopping', False) or server.account_busy or (current and current['status']=='busy'):
+            raise Conflict('请等待当前任务结束后再操作账号。')
+        if server.backups and server.backups.status()['phase'] != 'idle':
+            raise Conflict('请等待备份或恢复结束后再操作账号。')
+        previous = server.cloud_session
+        if not previous and op not in ('cloudLogin', 'cloudReset'):
+            raise ValueError('请先登录云端。')
+        user = params.get('username')
+        if previous and op in ('cloudLogin', 'cloudReset') and user != previous['username']:
+            raise ValueError('请先退出当前账号。')
+        server.account_busy = True
+    session = None
+    try:
+        if op == 'cloudDevices':
+            return cloud_account.devices(previous)
+        if op == 'cloudRevoke':
+            if not params.get('id'):
+                raise ValueError('请选择登录设备。')
+            return cloud_account.devices(previous, params['id'])
+        if op == 'cloudLogin':
+            session = cloud_account.login(user, params.get('password'))
+        elif op == 'cloudChange':
+            cloud_account.change(previous, params.get('password'), params.get('newPassword'))
+        elif op == 'cloudReset':
+            cloud_account.reset(user, params.get('recovery'), params.get('newPassword'))
+        elif op == 'cloudLogout':
+            cloud_account.logout(previous)
+        with MUTEX:
+            server.lease.check()
+            target = backup.Backups(HOME, MUTEX, strict=eng.REQUIRE_HOME, session=session)
+            if session and not target.ready:
+                raise RuntimeError('请检查安装包中的云端备份工具。')
+            if target.enabled:
+                target.action('backupToggle', {'enabled': False})
+            if session:
+                cloud_vault.save_session(session)
+            else:
+                cloud_vault.clear_session()
+            server.cloud_session, server.backups = session, target
+            server.destination_id = secrets.token_hex(16)
+            server.account_error = ''
+        if session and previous:
+            with contextlib.suppress(RuntimeError):
+                cloud_account.logout(previous)
+        with MUTEX:
+            return backup_status(server)
+    finally:
+        if session and server.cloud_session is not session:
+            with contextlib.suppress(RuntimeError):
+                cloud_account.logout(session)
+        with MUTEX:
+            server.account_busy = False
+
+
 def begin_shutdown(server):
     # Serialize the last write and the change to "stopping" with job admission.
     with MUTEX:
         if getattr(server,'stopping',False):return
         if current and current['status']=='busy':
             raise Conflict('任务进行中，请稍后再退出。')
+        if getattr(server,'account_busy',False):
+            raise Conflict('正在处理云端账号，请稍后再退出。')
         backups=getattr(server,'backups',None)
         if backups and backups.phase=='restore':
             raise Conflict('正在恢复资料，请稍后再退出。')
@@ -256,6 +353,7 @@ def backup_timer(server):
         with MUTEX:
             if getattr(server,'stopping',False):return
             if current and current['status']=='busy':continue
+            if server.account_busy or not server.backups:continue
             try:
                 if not server.lease.owns_path():continue
                 server.backups.tick()
@@ -308,14 +406,13 @@ class Handler(BaseHTTPRequestHandler):
         op=parts[1]
         if getattr(self.server,'recovery',False) and op not in ('ping','library','localHistory','restoreIndex','quit'):
             raise Conflict('当前资料索引异常，已暂停写入和自动备份。')
-        backups=getattr(self.server,'backups',None)
         if self.command=='GET':
             if op=='localHistory':
                 with MUTEX:
                     return self.send([item for item,_ in archive_guard.snapshots(STATE.parent)])
             if op=='backupStatus':
                 with MUTEX:
-                    status=backups.status() if backups else backup.unavailable()
+                    status=backup_status(self.server)
                 return self.send(status)
             if op=='library':return self.send(self.library_snapshot({}))
             if op=='aiTasks' and len(parts)==3:
@@ -357,6 +454,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({},status=404)
         if self.headers.get('X-Shiti')!='1':return self.send({},status=403)
         length=int(self.headers.get('Content-Length','-1'))
+        if op in ACCOUNT_OPS and length>8192:
+            raise ValueError('账号参数无效。')
         if op=='previewOriginal' and length>4096:
             raise ValueError('预览参数过长。')
         upload=op in ('pdf','import','inspectPDF','linkPDF','originalImages') and self.headers.get_content_type()=='application/octet-stream'
@@ -368,6 +467,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             params=json.loads(raw)
             raw=None
+        if op in ACCOUNT_OPS:
+            return self.send(account_action(self.server,op,params))
         if op in ('inspectPDF','linkPDF','originalImages') and (not upload or not isinstance(params,dict)):
             raise ValueError('请选择原版 PDF 或图片。')
         if op=='library':
@@ -438,6 +539,7 @@ class Handler(BaseHTTPRequestHandler):
             if getattr(self.server,'stopping',False):
                 raise Conflict('拾题正在退出，请重新打开。')
             if hasattr(self.server,'lease'):self.server.lease.check()
+            backups=getattr(self.server,'backups',None)
             if op=='restoreIndex':
                 if current and current['status']=='busy' or backups and backups.phase=='restore':
                     raise Conflict('请等待当前任务完成。')
@@ -448,10 +550,15 @@ class Handler(BaseHTTPRequestHandler):
             elif op=='preserveEdits':
                 result=preserve_edits(params)
             elif op in ('backupToggle','backupNow','backupHistory','backupRestore'):
+                if getattr(self.server,'account_busy',False):raise Conflict('正在处理云端账号，请稍后重试。')
                 if not backups:raise RuntimeError('请在正式版中配置本机备份。')
                 if current and current['status']=='busy' and op in ('backupNow','backupRestore'):
                     raise Conflict('请等待当前试卷任务完成。')
-                result=backups.action(op,params)
+                # Another window can change account between the prompt and submission.
+                if (getattr(self.server,'accounts',False) and op in ('backupNow','backupToggle')
+                        and (not isinstance(params,dict) or params.get('destinationId')!=self.server.destination_id)):
+                    raise Conflict('备份账号已变化，请重新确认。')
+                result=backup_status(self.server,backups.action(op,params))
             elif op in ('deletePaper','restorePaper'):
                 if current and current['status']=='busy':
                     raise Conflict('已有任务正在进行，请等待完成后再操作。')
@@ -469,6 +576,7 @@ class Handler(BaseHTTPRequestHandler):
                 if backups:backups.changed()
             elif op in ['scan','crop','recognize','recognizeGroup','import','pdf','linkPDF','matchPDF','detach','rename','repairPage','recoverScan']:
                 if op=='import' and not upload:raise ValueError('请选择图片。')
+                if getattr(self.server,'account_busy',False):raise Conflict('正在处理云端账号，请稍后重试。')
                 result=start_job(op,params,raw,backups)
             else:
                 return self.send({},status=404)
@@ -568,11 +676,11 @@ def main():
             try:
                 if not recovery and desktop and key_channel is not None and os.environ.get('SHITI_DESKTOP_BACKUP')=='1':
                     try:
-                        srv.backups=backup.Backups(HOME,MUTEX,strict=eng.REQUIRE_HOME)
+                        open_backups(srv)
                     except (OSError,ValueError,RuntimeError):
                         # A missing/invalid backup configuration must not block local use.
                         srv.backups=None
-                    if srv.backups and srv.backups.ready:
+                    if srv.accounts or (srv.backups and srv.backups.ready):
                         threading.Thread(target=backup_timer,args=(srv,),daemon=True).start()
                 announce(info,True,desktop)
                 if desktop:threading.Thread(target=watch_parent,args=(srv,),daemon=True).start()

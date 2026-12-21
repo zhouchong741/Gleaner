@@ -532,7 +532,9 @@ def desktop_key(channel):
 def recognition_key(progress,key_channel):
     if key_channel is not None:
         progress('正在读取 DeepSeek API Key，请留意拾题的密码输入框')
-        return desktop_key(key_channel)
+        import cloud_vault
+        with cloud_vault.channel_lock:
+            return desktop_key(key_channel)
     key=os.environ.get('DEEPSEEK_API_KEY','').strip()
     if not key:
         progress('等待在 Mac 系统的保密输入框中输入 DeepSeek API Key')

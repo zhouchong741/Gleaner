@@ -186,9 +186,18 @@
 .storage-location [data-storage-path]{min-width:0;overflow-wrap:anywhere;user-select:text}
 
 .backup-panel,.backup-panel .row{flex-wrap:wrap}
+.backup-panel [hidden]{display:none}
 .backup-panel{column-gap:16px;row-gap:10px}
 .backup-copy{flex:1 1 250px;min-width:0}
 .backup-copy p{font-size:13px;margin-top:4px}
+#backupIdentity{margin-top:6px;gap:5px 12px;font-size:13px;color:var(--text);overflow-wrap:anywhere}
+.backup-account .control{gap:6px;margin:14px 0}
+.backup-account .control input{width:100%}
+.backup-account .control input[readonly]{color:var(--quiet);background:var(--soft)}
+.backup-account .settings-row,.backup-account p{overflow-wrap:anywhere}
+.backup-account .settings-row{gap:12px}
+.backup-account .settings-row .tag{flex:none}
+#backupAccountNotice:not(:empty){margin-top:12px;font-size:13px}
 #backupBadge.green{color:#12765f}
 #backupBadge.orange{color:#985c1e}
 #backupToggle{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:520;min-height:34px}

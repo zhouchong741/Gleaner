@@ -16,6 +16,7 @@ import time
 
 import backup_compact
 from backup_repo import Repository
+from cloud_account import CloudRepository, EXPIRED, Unauthorized, check_session
 import page_health
 import archive_guard
 import paper_history
@@ -25,6 +26,7 @@ RESTORE_ROOT = Path.home()/'Library/Application Support/拾题备份/恢复'
 STATE_ROOT = Path.home()/'.local/share/gleaner/libraries'
 PRIMARY = Path.home()/'.config/gleaner/primary-library'
 PREFIX = 'gleaner-snapshot-'
+SESSION_LIMIT = 4096  # Same maximum as the native Keychain channel.
 INVALID = '资料库不完整或含链接，请检查资料后重试。'
 ROLLBACK = '校对记录比上次备份少或版本已回退，请核对资料库。'
 CHANGED = '索引内容异常或缺少错题、核对记录，请先通过本机历史核对。'
@@ -52,6 +54,49 @@ def _safe_dir(path):
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.resolve() != path or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
         raise RuntimeError('请检查本机备份目录权限。')
+
+
+def _device_id(root):
+    """Persist one random local identifier, independent of the login or library."""
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = root.stat()
+    if root.resolve() != root or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise RuntimeError('请检查本机备份目录权限。')
+    marker = root/'.device-id'
+    if not os.path.lexists(marker):
+        # Publish only complete bytes. Concurrent first launches must agree.
+        with tempfile.NamedTemporaryFile(dir=root) as tmp:
+            tmp.write(secrets.token_hex(16).encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            try:
+                os.link(tmp.name, marker)
+            except FileExistsError:
+                pass
+    fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+            value = os.read(fd, 33)
+            if re.fullmatch(b'[a-f0-9]{32}', value):
+                return value.decode('ascii')
+    finally:
+        os.close(fd)
+    raise RuntimeError('本机备份标识无效，请检查备份配置。')
+
+
+def _account_state(root, username, folder):
+    scope = b'\0'.join((username.encode(), _device_id(root).encode(), os.fsencode(folder)))
+    return root/hashlib.sha256(scope).hexdigest()[:32]
+
+
+def _account_library(state, result):
+    # Only the explicitly migrated device has a verified untagged snapshot.
+    last = result.get('last')
+    if (isinstance(last, dict) and last.get('library') == '' and isinstance(last.get('id'), str)
+            and re.fullmatch('[a-f0-9]{64}', last['id'])):
+        return ''
+    return state.name
 
 
 def _entries(folder):
@@ -225,6 +270,8 @@ def transfer(state, ticket, repo):
                     repo.retain(snapshot['id'])
                 except Exception:
                     result['warning'] = '备份已完成，旧备份清理未确认。可重新上传以重试。'
+            except Unauthorized:
+                result['error'] = EXPIRED
             except Exception as exc:
                 result['error'] = (str(exc)+' 未清理原备份。' if isinstance(exc,page_health.OriginalError) or str(exc) in (INVALID,ROLLBACK,CHANGED) else
                                    '备份未完成，请检查网络、远端空间和本机备份配置。')
@@ -234,12 +281,34 @@ def transfer(state, ticket, repo):
         shutil.rmtree(stage, ignore_errors=True)
 
 
-def _launch(state, ticket, library):
+def _session_payload(session):
+    payload = json.dumps(check_session(session), ensure_ascii=False, separators=(',', ':')).encode()
+    if len(payload) > SESSION_LIMIT:
+        raise ValueError('无效的云端会话。')
+    return payload
+
+
+def _launch(state, ticket, library, session=None):
     # Do not inherit the key socket, current library lock, or the app's stdin/out.
     env = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', HOME=str(Path.home()), LANG='en_US.UTF-8')
-    return subprocess.Popen([sys.executable, '-s', '-E', '-B', str(Path(__file__).resolve()),
-                             state.name, ticket, library], cwd=state, env=env, start_new_session=True,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    args = [sys.executable, '-s', '-E', '-B', str(Path(__file__).resolve()), state.name, ticket, library]
+    payload = None
+    if session is not None:
+        payload = _session_payload(session)
+        args.append('--cloud')
+    proc = subprocess.Popen(args, cwd=state, env=env, start_new_session=True,
+                            stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if payload:
+        # Close the anonymous pipe immediately. The worker can outlive the app.
+        try:
+            with proc.stdin as stream:
+                stream.write(payload)
+        except OSError:
+            proc.kill()
+            proc.wait()
+            raise RuntimeError('无法启动云端备份。') from None
+    return proc
 
 
 def restore_copy(repo, snapshot_id, root):
@@ -297,13 +366,23 @@ def unavailable():
 class Backups:
     """All state transitions run under the service mutex. Network calls never do."""
     def __init__(self, folder, mutex, *, strict=True, root=STATE_ROOT, primary=PRIMARY,
-                 restore_root=RESTORE_ROOT, factory=Repository, launch=_launch, clock=time.time):
+                 restore_root=RESTORE_ROOT, factory=Repository, launch=_launch, clock=time.time, session=None):
         self.folder, self.mutex, self.strict = folder, mutex, strict
         self.restore_root, self.launch, self.clock = restore_root, launch, clock
-        identity = hashlib.sha256(os.fsencode(folder)).hexdigest()[:32]
-        self.state = root/identity
-        self.library = '' if primary.is_file() and primary.read_text().strip() == str(folder) else identity
-        self.repo = factory(self.library)
+        self.session = self.consent = None
+        if session is not None:
+            self.session = check_session(session).copy()
+            self.consent = hashlib.sha256(session['id'].encode()).hexdigest()
+            self.state = _account_state(root, self.session['username'], folder)
+            _safe_dir(self.state)
+            result = _read(self.state/'result.json')
+            self.library = _account_library(self.state, result)
+            self.repo = CloudRepository(self.library, self.session)
+        else:
+            identity = hashlib.sha256(os.fsencode(folder)).hexdigest()[:32]
+            self.state = root/identity
+            self.library = '' if primary.is_file() and primary.read_text().strip() == str(folder) else identity
+            self.repo = factory(self.library)
         self.phase, self.error, self.message = 'idle', '', ''
         self.snapshots = self.restored = self.last = self.summary = None
         self.processes = []
@@ -312,11 +391,13 @@ class Backups:
         self.ready = self.repo.configured()
         if not self.ready:
             return
-        _safe_dir(self.state)
+        if session is None:
+            _safe_dir(self.state)
+            result = _read(self.state/'result.json')
         # Legacy enabled flags predate explicit consent to automatic uploads.
         pref = _read(self.state/'settings.json')
-        self.enabled = pref.get('enabled') is True and pref.get('confirmed') is True
-        result = _read(self.state/'result.json')
+        self.enabled = (pref.get('enabled') is True and pref.get('confirmed') is True
+                        and (self.consent is None or pref.get('consent') == self.consent))
         self.last = result.get('last')
         self.summary = result.get('summary')
         self.error = result.get('error', '')
@@ -421,7 +502,10 @@ class Backups:
                                          for row,raw in archive_guard.snapshots(self.folder) if row['rev']==rev]
             pending = self.state/'pending.json'
             _write(pending, task)
-            proc = self.launch(self.state, ticket, self.library)
+            if self.session is None:
+                proc = self.launch(self.state, ticket, self.library)
+            else:
+                proc = self.launch(self.state, ticket, self.library, self.session)
         except Exception:
             shutil.rmtree(stage, ignore_errors=True)
             raise
@@ -451,7 +535,10 @@ class Backups:
             value = params['enabled']
             if value and params.get('confirmed') is not True:
                 raise ValueError('请先确认开启自动云端备份。')
-            _write(self.state/'settings.json', dict(enabled=value, confirmed=value))
+            pref = dict(enabled=value, confirmed=value)
+            if value and self.consent is not None:
+                pref['consent'] = self.consent
+            _write(self.state/'settings.json', pref)
             self.enabled = value
             if self.dirty and value:
                 self.next_at = self.clock()+DELAY
@@ -515,9 +602,31 @@ class Backups:
                 self.phase = 'idle'
 
 
+def _worker(args, stream):
+    cloud = len(args) == 4 and args[3] == '--cloud'
+    if not cloud and len(args) != 3:
+        return 2
+    identity, ticket, library = args[:3]
+    if (not re.fullmatch('[0-9a-f]{32}', identity) or not re.fullmatch('[0-9a-f]{32}', ticket)
+            or library not in ('', identity)):
+        return 2
+    if cloud:
+        try:
+            payload = stream.read(SESSION_LIMIT + 1)
+            if len(payload) > SESSION_LIMIT:
+                return 2
+            repo = CloudRepository(library, json.loads(payload))
+            state = STATE_ROOT/identity
+            if library != _account_library(state, _read(state/'result.json')):
+                return 2
+        except (ValueError, RecursionError, RuntimeError, OSError):
+            return 2
+    else:
+        repo = Repository(library)
+    transfer(STATE_ROOT/identity, ticket, repo)
+    return 0
+
+
 if __name__ == '__main__':
     os.umask(0o077)
-    _, identity, token, library = sys.argv
-    if (re.fullmatch('[0-9a-f]{32}', identity) and re.fullmatch('[0-9a-f]{32}', token)
-            and library in ('', identity)):
-        transfer(STATE_ROOT/identity, token, Repository(library))
+    sys.exit(_worker(sys.argv[1:], sys.stdin.buffer))

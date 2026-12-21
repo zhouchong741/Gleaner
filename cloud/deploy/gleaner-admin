@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+cd /opt/gleaner-cloud
+exec runuser -u gleaner-auth -- env GLEANER_DB=/var/lib/gleaner-auth/accounts.sqlite3 /opt/gleaner-cloud/venv/bin/python -IB accounts.py "$@"

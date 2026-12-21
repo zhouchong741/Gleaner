@@ -1,5 +1,6 @@
 #import "Keys.h"
 #import <Security/Security.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <sys/socket.h>
 #import <fcntl.h>
 #import <unistd.h>
@@ -52,6 +53,60 @@ static BOOL KeyFormat(NSString *text) {
     return YES;
 }
 
+// Only the signed app holds the Keychain item. The command-line codec has no
+// Keychain operations. The private child socket is never exposed to WebKit.
+static NSDictionary *CloudQuery(void) {
+#ifdef SHITI_QA
+    static NSString *service;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        service=[@"local.paper.shiti.cloud.check." stringByAppendingString:NSUUID.UUID.UUIDString];
+        // A library switch reopens the socket in the same QA process. Keep its
+        // random item only until that process exits, including on a failed test.
+        atexit_b(^{
+            @autoreleasepool { SecItemDelete((__bridge CFDictionaryRef)CloudQuery()); }
+        });
+    });
+#else
+    NSString *service=@"local.paper.shiti.cloud";
+#endif
+    return @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+             (__bridge id)kSecAttrService:service, (__bridge id)kSecAttrAccount:@"session-v1"};
+}
+
+static NSDictionary *CloudRequest(char op, NSData *payload) {
+    NSDictionary *query=CloudQuery(), *failed=@{@"error":@YES};
+    if(op=='R') {
+        NSMutableDictionary *read=query.mutableCopy;
+        read[(__bridge id)kSecReturnData]=@YES;
+        LAContext *context=[LAContext new];
+        context.interactionNotAllowed=YES;
+        read[(__bridge id)kSecUseAuthenticationContext]=context;
+        CFTypeRef data=NULL;
+        OSStatus err=SecItemCopyMatching((__bridge CFDictionaryRef)read,&data);
+        NSData *bytes=CFBridgingRelease(data);
+        if(err==errSecItemNotFound)return @{@"session":NSNull.null};
+        if(err || !bytes.length || bytes.length>4096)return failed;
+        id value=[NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
+        return [value isKindOfClass:NSDictionary.class]?@{@"session":value}:failed;
+    }
+    if(op=='D') {
+        OSStatus err=SecItemDelete((__bridge CFDictionaryRef)query);
+        return err==errSecSuccess||err==errSecItemNotFound?@{@"ok":@YES}:failed;
+    }
+    if(op!='W' || !payload.length || payload.length>4096)return failed;
+    id value=[NSJSONSerialization JSONObjectWithData:payload options:0 error:nil];
+    if(![value isKindOfClass:NSDictionary.class])return failed;
+    NSDictionary *changes=@{(__bridge id)kSecValueData:payload,
+                             (__bridge id)kSecAttrLabel:@"拾题 · 云端备份会话"};
+    NSMutableDictionary *record=query.mutableCopy;
+    [record addEntriesFromDictionary:changes];
+    OSStatus err=SecItemAdd((__bridge CFDictionaryRef)record,NULL);
+    if(err==errSecDuplicateItem)
+        err=SecItemUpdate((__bridge CFDictionaryRef)query,(__bridge CFDictionaryRef)changes);
+    return err==errSecSuccess?@{@"ok":@YES}:failed;
+}
+
 @implementation ShitiKeys {
     __weak NSWindow *_window;
     __weak WKWebView *_web;
@@ -59,6 +114,7 @@ static BOOL KeyFormat(NSString *text) {
     dispatch_queue_t _queue;
     int _fd;
     BOOL _editing;
+    NSMutableData *_incoming;
 }
 - (instancetype)initWithWindow:(NSWindow *)window web:(WKWebView *)web {
     if((self=[super init])) {
@@ -84,6 +140,7 @@ static BOOL KeyFormat(NSString *text) {
     if(_channel)dispatch_source_cancel(_channel);
     _channel=nil;
     _fd=-1;
+    _incoming=nil;
 }
 - (void)respond:(NSDictionary *)response {
     if(_fd<0)return;
@@ -91,7 +148,33 @@ static BOOL KeyFormat(NSString *text) {
     [line appendBytes:"\n" length:1];
     // A small bounded message to the single pending reader. Never write to
     // stdout or to the HTTP server's normal request/response path.
-    if(send(_fd,line.bytes,line.length,MSG_DONTWAIT)!=(ssize_t)line.length)[self close];
+    if(line.length>8192 || send(_fd,line.bytes,line.length,MSG_DONTWAIT)!=(ssize_t)line.length)[self close];
+}
+- (void)readMessage {
+    // The child admits a single outstanding request. Reads never block the UI.
+    uint8_t bytes[4098];
+    ssize_t n=recv(_fd,bytes,sizeof(bytes),MSG_DONTWAIT);
+    if(n<0 && (errno==EAGAIN || errno==EINTR))return;
+    if(n<=0){[self close];return;}
+    if(!_incoming)_incoming=[NSMutableData data];
+    [_incoming appendBytes:bytes length:(NSUInteger)n];
+    const uint8_t *frame=_incoming.bytes;
+    NSUInteger length=_incoming.length;
+    char op=frame[0];
+    NSData *payload=nil;
+    if(op=='W'){
+        if(length>4098){[self close];return;}
+        if(frame[length-1]!='\n')return;
+        payload=[_incoming subdataWithRange:NSMakeRange(1,length-2)];
+    }else if(length!=1 || (op!='K' && op!='R' && op!='D')){
+        [self close];return;
+    }
+    _incoming=nil;
+    if(op=='K'){[self requestKey];return;}
+    dispatch_async(_queue,^{
+        NSDictionary *reply=CloudRequest(op,payload);
+        dispatch_async(dispatch_get_main_queue(),^{[self respond:reply];});
+    });
 }
 - (NSFileHandle *)newChildChannel {
     int pair[2];
@@ -105,9 +188,7 @@ static BOOL KeyFormat(NSString *text) {
     __weak ShitiKeys *weakSelf=self;
     dispatch_source_set_event_handler(_channel,^{
         ShitiKeys *owner=weakSelf;
-        char message=0;
-        if(recv(fd,&message,1,MSG_DONTWAIT)!=1 || message!='K'){[owner close];return;}
-        [owner requestKey];
+        [owner readMessage];
     });
     dispatch_source_set_cancel_handler(_channel,^{close(fd);});
     dispatch_resume(_channel);

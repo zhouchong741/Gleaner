@@ -224,7 +224,10 @@ static NSMenuItem *item(NSMenu *menu,NSString *label, SEL selector,NSString *key
 #ifdef SHITI_QA
     env[@"SHITI_HOME"]=self.dataHome;
 #else
-    if([bundle.bundleIdentifier isEqual:@"local.paper.shiti"])env[@"SHITI_DESKTOP_BACKUP"]=@"1";
+    if([bundle.bundleIdentifier isEqual:@"local.paper.shiti"]){
+        env[@"SHITI_DESKTOP_BACKUP"]=@"1";
+        env[@"SHITI_ACCOUNT"]=@"1";
+    }
     if(self.customHome){
         env[@"SHITI_HOME"]=self.dataHome;
         env[@"SHITI_REQUIRE_HOME"]=@"1";

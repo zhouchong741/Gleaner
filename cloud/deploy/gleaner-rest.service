@@ -1,0 +1,20 @@
+[Unit]
+Description=Gleaner encrypted repository storage
+Requires=gleaner-rest.socket
+After=gleaner-rest.socket
+
+[Service]
+User=gleaner-rest
+Group=gleaner-rest
+ExecStart=/opt/gleaner-cloud/rest-server --path /srv/gleaner-cloud --proxy-auth-username X-Gleaner-User --private-repos --listen 127.0.0.1:8784
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/gleaner-cloud
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+PrivateDevices=true
+CapabilityBoundingSet=
+MemoryMax=512M

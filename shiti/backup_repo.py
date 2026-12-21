@@ -1,4 +1,4 @@
-"""Encrypted SFTP snapshots. The desktop config and credentials stay outside Git."""
+"""Encrypted Restic snapshots. The desktop config and credentials stay outside Git."""
 from datetime import datetime
 import json
 import os
@@ -102,17 +102,22 @@ class Repository:
         return [str(self._binary), '--json', '-o', 'sftp.args=-F ' + shlex.quote(str(self._config/'ssh_config')),
                 '-r', 'sftp:gleaner-storage:/repo', '-p', str(self._config/'restic-password')]
 
+    def _credentials(self, env):
+        return None
+
     def _run(self, *args, cwd=None, timeout=120):
         if not self.configured():
             raise RuntimeError('请先在这台 Mac 配置备份工具、密钥和连接信息。')
         # Avoid inheriting alternate Restic targets/credentials or the app's own secrets.
         env = dict(HOME=str(self._home), PATH='/usr/bin:/bin:/usr/sbin:/sbin', LANG='en_US.UTF-8')
+        password = self._credentials(env)
         try:
             with subprocess.Popen([*self._command(), *args], env=env, cwd=cwd, start_new_session=True,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stdin=subprocess.PIPE if password else subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL) as child:
                 try:
-                    output, _ = child.communicate(timeout=timeout)
+                    output, _ = child.communicate(input=password, timeout=timeout)
                 except subprocess.TimeoutExpired:
                     # Kill the SSH helper too, including when it still holds the pipe open.
                     try:
