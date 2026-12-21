@@ -79,6 +79,11 @@ partial class Desktop
         }
         if (MessageBox.Show(this,$"切换到以下资料库？原目录会保留。\n{target}","拾题",MessageBoxButton.OKCancel,
                             MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK) return;
+        if (InsideApp(target))
+        {
+            MessageBox.Show(this,"请选择安装目录以外的位置，避免升级时影响资料。","拾题");
+            return;
+        }
         if (copy) await Worker("storage.py",["destination",home,target]);
         else await Worker("storage.py",["check",target]);
         closing=true;
@@ -121,7 +126,7 @@ partial class Desktop
                 string.Equals(p.FullName,home,StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(p.FullName,Backend.Root,StringComparison.OrdinalIgnoreCase))
                 throw new IOException("请选择资料库以外的位置。");
-        if (!target.EndsWith(".pdf",StringComparison.OrdinalIgnoreCase)) throw new IOException();
+        if (InsideApp(target) || !target.EndsWith(".pdf",StringComparison.OrdinalIgnoreCase)) throw new IOException();
         return target;
     }
 

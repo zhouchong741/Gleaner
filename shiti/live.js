@@ -505,7 +505,7 @@ function storageLocation(){
 }
 function storageSettings(){
  modal('资料存储位置',`<h4>当前目录</h4>${storageLocation()}
- <div class="settings-row"><span>在 Finder 中查看</span>${btn('storageReveal','打开目录','folder','link')}</div>
+ <div class="settings-row"><span>在 ${windowsDesktop?'文件资源管理器':'Finder'} 中查看</span>${btn('storageReveal','打开目录','folder','link')}</div>
  <div class="settings-row"><span>复制当前资料到新位置</span>${btn('storageCopy','复制并切换','','link')}</div>
  <div class="settings-row"><span>打开已有的拾题目录</span>${btn('storageSwitch','切换资料库','','link')}</div>
  <p class="helper">复制时会在所选位置新建 data 文件夹，保留原目录。切换后，两份资料各自独立。请确认备份包含新位置。</p>`,btn('close','完成','','primary'),'small')

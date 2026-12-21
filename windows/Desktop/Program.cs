@@ -137,7 +137,7 @@ partial class Desktop : Window
                 """);
             if (mock) Backend.AtomicWrite(Path.Combine(profile,"scenario"),Backend.Utf8.GetBytes("normal"));
             smokeStage=12;
-            await Start(home,File.Exists(SelectedPath) && !mock);
+            await Start(home,File.Exists(SelectedPath) && !mock, locate:true);
         }
         catch { Fail("无法启动。请检查 WebView2、Python 运行环境以及资料目录是否可用。"); }
     }
@@ -153,15 +153,36 @@ partial class Desktop : Window
         Application.Current.Shutdown(smoke ? smokeStage : 1);
     }
 
-    async Task Start(string folder, bool existing)
+    static bool InsideApp(string path) => Path.GetFullPath(path).StartsWith(
+        Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)+Path.DirectorySeparatorChar,
+        StringComparison.OrdinalIgnoreCase);
+
+    async Task Start(string folder, bool existing, bool locate=false)
     {
         ready=false;
         origin=null;
-        if (existing)
+        while (existing)
         {
-            if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder))
-                throw new IOException("资料目录已移动。");
-            await Worker("storage.py",["launch",folder]);
+            try
+            {
+                if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder) || InsideApp(folder))
+                    throw new IOException("资料目录已移动。");
+                await Worker("storage.py",["launch",folder]);
+                break;
+            }
+            catch (IOException) when (locate && !mock)
+            {
+                // Never replace the saved location until the new service and page are both ready.
+                if (MessageBox.Show(this,"上次使用的资料库已移动或无法打开。要重新选择已有资料库吗？","拾题",
+                        MessageBoxButton.OKCancel,MessageBoxImage.Question)==MessageBoxResult.OK)
+                {
+                    var picker=new OpenFolderDialog {Title="选择已有的拾题资料库"};
+                    if (picker.ShowDialog(this)==true) { folder=picker.FolderName; continue; }
+                }
+                allowClose=true;
+                Close();
+                return;
+            }
         }
         home=folder;
         backend = new Backend(this,profile,mock,twain);
