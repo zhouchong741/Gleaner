@@ -117,26 +117,55 @@ def open_regular(path, flags):
         raise
 
 
+def _private_attributes(inherit):
+    import pywintypes
+    import win32api
+    import win32con
+    import win32security as sec
+    token = sec.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    sid = sec.ConvertSidToStringSid(sec.GetTokenInformation(token, sec.TokenUser)[0])
+    flags = 'OICI' if inherit else ''
+    attrs = pywintypes.SECURITY_ATTRIBUTES()
+    attrs.SECURITY_DESCRIPTOR = sec.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f'O:{sid}D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)', 1)
+    return attrs
+
+
+def write_private(path, content):
+    # Windows ignores POSIX 0600. Set a protected ACL before writing the first byte,
+    # even when the user chose an existing library on another local volume.
+    import msvcrt
+    import pywintypes
+    import secrets
+    import win32file as wf
+    import win32con as wc
+    tmp = path.with_name('.write-' + secrets.token_hex(16))
+    try:
+        handle = wf.CreateFile(str(tmp), wc.GENERIC_WRITE, 0, _private_attributes(False),
+                               wc.CREATE_NEW, wc.FILE_ATTRIBUTE_NORMAL, None)
+    except pywintypes.error as exc:
+        raise OSError('无法创建受保护的本机资料文件。') from exc
+    try:
+        with os.fdopen(msvcrt.open_osfhandle(handle.Detach(), os.O_BINARY | os.O_WRONLY), 'wb') as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def private_directory(path):
     if not WINDOWS:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         return
     import pywintypes
-    import win32api
-    import win32con
     import win32file
-    import win32security as sec
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.resolve() != path or redirected(path):
         raise OSError('备份目录不能是链接。')
-    token = sec.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
-    sid = sec.ConvertSidToStringSid(sec.GetTokenInformation(token, sec.TokenUser)[0])
-    # Set a protected, inheritable DACL at creation. Never rewrite an existing ACL.
-    attrs = pywintypes.SECURITY_ATTRIBUTES()
-    attrs.SECURITY_DESCRIPTOR = sec.ConvertStringSecurityDescriptorToSecurityDescriptor(
-        f'O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)', 1)
     try:
-        win32file.CreateDirectory(str(path), attrs)
+        win32file.CreateDirectory(str(path), _private_attributes(True))
     except pywintypes.error as exc:
         if exc.winerror != 183 or not path.is_dir():
             raise OSError('无法创建本机备份目录。') from exc

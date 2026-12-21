@@ -42,7 +42,42 @@ def fixture(dest, number):
     image.save(dest, format='TIFF', dpi=(200,200), compression='tiff_lzw')
 
 
+def sample_response(root):
+    '''Seed only our synthetic math scan. The app replays it through normal local recovery.'''
+    page = json.loads((root/'page.json').read_bytes())
+    if (page['subject']!='数学' or page['source']!='EPSON L4260 Series · 模拟'
+            or page['stage']!='prepared' or not (root/'originals/scan.tiff').is_file()):
+        return
+    info = json.loads((root/'body-ocr.json').read_bytes())
+    left,top,right,bottom = info['bounds']
+    def coord(value, start, end):
+        return max(0,min(1000,round((value-start)*1000/(end-start))))
+    questions = []
+    for n in range(1,8):
+        y = 250*n + 96
+        if y+35<top or y+35>=bottom:
+            continue
+        a,b = 10*page['part']+n, n+4
+        questions.append(dict(id=str(n),left=coord(95,left,right),right=coord(1230,left,right),
+            top=coord(y-16,top,bottom),bottom=coord(y+115,top,bottom),kind='text',
+            lines=[f'{a} + {b} = ______'],instruction='计算下列各题。',tables=[],
+            mark='wrong' if n%2 else 'none',doubt='',topic='整数加法',answer=str(a+b),
+            explain=f'把 {a} 和 {b} 相加，得到 {a+b}。'))
+    if not questions:
+        return
+    # Same wire format as an interrupted recognition, with zero billable tokens.
+    run = dict(provider='deepseek',model='离线模拟样题',subject='数学',sha256=info['sha256'],
+               elapsed=0,usage={'total_tokens':0},mock=True)
+    folder = root/'deepseek'
+    folder.mkdir(mode=0o700,exist_ok=True)
+    with (folder/'response.json').open('x',encoding='utf8') as stream:
+        json.dump(dict(run=run,questions=questions),stream)
+
+
 def main(args):
+    if args==['--fixture']:
+        sample_response(Path.cwd())
+        return 0
     if args[0] == '--list':
         print(json.dumps(devices()))
         return 0

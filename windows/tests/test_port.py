@@ -103,6 +103,11 @@ class Portable(unittest.TestCase):
             other=eng.scan(dict(group=p['id'],scanner=lan['id']),progress=events.append)
             self.assertEqual(other['part'],2)
             self.assertFalse(any(e.percent for e in events))
+            ready=eng.identify(other['id'], other['body'], local_only=True, key_provider=self.fail)
+            self.assertEqual(ready['stage'],'ready')
+            self.assertEqual(ready['model'],'离线模拟样题')
+            self.assertEqual(ready['total'],7)
+            self.assertGreater(ready['selected'],0)
             root=eng.LIB/p['id']
             eng.prepare(root,rect=[0,.12,1,1])
         with tempfile.TemporaryDirectory() as output:

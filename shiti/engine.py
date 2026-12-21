@@ -45,12 +45,17 @@ def ensure_storage():
         if host.redirected(path):
             raise RuntimeError('拾题的本机资料路径已改变，请退出后检查资料文件夹。')
         if REQUIRE_HOME and path!=BIN:continue
-        path.mkdir(parents=not REQUIRE_HOME, exist_ok=True, mode=0o700)
+        if host.WINDOWS and not REQUIRE_HOME and path==HOME and not path.exists():
+            host.private_directory(path)
+        else:
+            path.mkdir(parents=not REQUIRE_HOME, exist_ok=True, mode=0o700)
 
 ensure_storage()
 
 def write(file, obj):
     content = json.dumps(obj, ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
+    if host.WINDOWS:
+        return host.write_private(file, content)
     with tempfile.NamedTemporaryFile(dir=file.parent,delete=False) as f:
         f.write(content)
         f.flush()
@@ -269,9 +274,13 @@ def _scanner_info(item,target=None):
         result.update(dpi=dpi,depth=depth)
     return result
 
-def capture_command():
+def mock_scanner():
     # Only the launcher may select a test source. Never read this from an archive.
-    if os.environ.get('SHITI_MOCK_SCANNER') == '1' and (host.WORKERS/'mock_capture.py').is_file():
+    return os.environ.get('SHITI_MOCK_SCANNER') == '1' and (host.WORKERS/'mock_capture.py').is_file()
+
+
+def capture_command():
+    if mock_scanner():
         return [sys.executable, '-I', '-B', '-X', 'utf8', str(host.WORKERS/'mock_capture.py')]
     if host.WINDOWS:
         if os.environ.get('SHITI_SCANNER_BACKEND') == 'twain':
@@ -501,6 +510,9 @@ def scan(options,upload=None,progress=lambda s:None):
         raise
     progress(ScanProgress('正在用本地 OCR 定位正文，排除卷头并核对文字' if host.WINDOWS else '正在用 Apple Vision 定位正文，排除卷头并核对文字','ocr'))
     page=prepare(root)
+    if upload is None and mock_scanner() and page['stage']=='prepared':
+        subprocess.run([*capture_command(),'--fixture'], cwd=root, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=True)
     progress(ScanProgress('已保存，请检查正文范围','done'))
     return page
 

@@ -169,6 +169,9 @@ partial class Desktop
             const group=catalog[0].id
             await perform('scan',{group,subject:'数学',size:'A4'})
             if(catalog.length!==2||catalog.some(p=>!p.ocr||p.group!==group)||!catalog.some(p=>p.part===2))return 'append'
+            if(catalog.some(p=>!p.recoverAI))return 'sample'
+            await perform('recognizeGroup',{group,pages:recognitionScope(catalog)})
+            if(catalog.some(p=>!p.questions?.length||p.model!=='离线模拟样题'))return 'review'
             for(const r of ['papers','book','quiz','date','chart','settings','home']){
               go(r)
               if(!document.querySelector('#view').childElementCount)return r
@@ -179,7 +182,7 @@ partial class Desktop
           """,150);
         if (result!="ok")
         {
-            smokeStage=result switch { "selection"=>16, "ocr"=>17, "append"=>18, "error"=>19, _=>20 };
+            smokeStage=result switch { "selection"=>16, "ocr"=>17, "append"=>18, "error"=>19, "sample"=>22, "review"=>23, _=>20 };
             Fail("自检失败。");
             return;
         }

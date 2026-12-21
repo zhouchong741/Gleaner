@@ -18,37 +18,44 @@ def verify(file, expected):
             raise ValueError()
 
 
+class InvalidImage(ValueError):
+    pass
+
+
 def convert(files, target):
     from pillow_heif import register_heif_opener
     register_heif_opener()
     if not 1 <= len(files) <= 200 or sum(p.stat().st_size for p in files) > LIMIT:
         raise ValueError()
     canvas = Canvas(str(target), pageCompression=1)
-    for file in files:
-        with Image.open(file) as src:
-            w,h = src.size
-            if (src.format not in ('JPEG','PNG','TIFF','WEBP','HEIF') or getattr(src,'n_frames',1)!=1 or
-                    min(w,h)<16 or max(w,h)>16384 or max(w,h)>=12*min(w,h) or w*h>64000000):
-                raise ValueError()
-            image = ImageOps.exif_transpose(src)
-            w,h = image.size
-            size = min(6500,4096*w//h) if w>h else 4096
-            image.thumbnail((size,size), Image.Resampling.LANCZOS)
-            if 'A' in image.getbands() or 'transparency' in image.info:
-                rgba = image.convert('RGBA')
-                image = Image.new('RGB',rgba.size,'white')
-                image.paste(rgba,mask=rgba.getchannel('A'))
-            image = image.convert('RGB')
-            width,height = [x*72/300-.001 for x in image.size]
-            canvas.setPageSize((width,height))
-            if src.format in ('JPEG','WEBP','HEIF'):
-                from io import BytesIO
-                encoded = BytesIO()
-                image.save(encoded,'JPEG',quality=94)
-                encoded.seek(0)
-                image = encoded
-            canvas.drawImage(ImageReader(image),0,0,width,height)
-            canvas.showPage()
+    for number, file in enumerate(files, 1):
+        try:
+            with Image.open(file) as src:
+                w,h = src.size
+                if (src.format not in ('JPEG','PNG','TIFF','WEBP','HEIF') or getattr(src,'n_frames',1)!=1 or
+                        min(w,h)<16 or max(w,h)>16384 or max(w,h)>=12*min(w,h) or w*h>64000000):
+                    raise ValueError()
+                image = ImageOps.exif_transpose(src)
+                w,h = image.size
+                size = min(6500,4096*w//h) if w>h else 4096
+                image.thumbnail((size,size), Image.Resampling.LANCZOS)
+                if 'A' in image.getbands() or 'transparency' in image.info:
+                    rgba = image.convert('RGBA')
+                    image = Image.new('RGB',rgba.size,'white')
+                    image.paste(rgba,mask=rgba.getchannel('A'))
+                image = image.convert('RGB')
+                width,height = [x*72/300-.001 for x in image.size]
+                canvas.setPageSize((width,height))
+                if src.format in ('JPEG','WEBP','HEIF'):
+                    from io import BytesIO
+                    encoded = BytesIO()
+                    image.save(encoded,'JPEG',quality=94)
+                    encoded.seek(0)
+                    image = encoded
+                canvas.drawImage(ImageReader(image),0,0,width,height)
+                canvas.showPage()
+        except (OSError,ValueError,Image.DecompressionBombError) as exc:
+            raise InvalidImage(f'无法读取第 {number} 张原卷图片，请检查格式、大小和内容。') from exc
     canvas.save()
     if target.stat().st_size > LIMIT:
         raise ValueError()
@@ -117,5 +124,7 @@ if __name__=='__main__':
             convert([Path(p) for p in sys.argv[3:]],Path(sys.argv[2]))
         else:
             sys.exit(64)
+    except InvalidImage as exc:
+        sys.exit(str(exc))
     except Exception:
         sys.exit('图片或 PDF 处理失败，请检查文件格式、页数和大小。')
