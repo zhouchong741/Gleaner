@@ -447,6 +447,54 @@ class BackupTests(unittest.TestCase):
             with self.assertRaises(page_health.OriginalError):
                 backup.fingerprint(self.data,previous=cache)
 
+    def test_question_and_review_loss_do_not_replace_last_good_snapshot(self):
+        path = self.data/'archive.json'
+        sid = 'a'*32
+        box = dict(id='1', key=1, x=0, y=0, w=10, h=10, studyId=sid)
+        old = dict(boxes=[box], printReviews={sid:dict(ai='stamp')})
+        def send(entry,rev,approved=False):
+            data = dict(pages={PAGE:entry})
+            state = dict(rev=rev, data=data)
+            if approved:
+                state['selectionDigest'] = backup.archive_guard.content_digest(backup.archive_guard.selection_keys(data))
+            path.write_text(json.dumps(state))
+            self.service.action('backupNow',{})
+            return self.finish()
+        good = send(old,1)
+        self.assertEqual(good['summary'],dict(papers=1,pages=1,boxes=1,reviews=1,attachments=0))
+        for entry,rev in [(dict(old,boxes=[]),1),(dict(boxes=[box]),1),
+                          (dict(old,boxes=[dict(box,studyId='b'*32)]),2),(dict(old,boxes=[dict(box,x=1)]),1)]:
+            failure = send(entry,rev)
+            self.assertIn(backup.CHANGED,failure['error'])
+            self.assertEqual(failure['summary'],good['summary'])
+        self.repo.backup.assert_called_once()
+        self.repo.retain.assert_called_once()
+        cleared = dict(boxes=[])
+        for edits in ([],['boxes/'+PAGE],['review/'+PAGE+'/'+sid+'/ai']):
+            with self.assertRaises(ValueError):
+                backup.archive_guard.validate_removals(dict(pages={PAGE:old}),dict(pages={PAGE:cleared}),edits)
+        backup.archive_guard.validate_removals(dict(pages={PAGE:old}),dict(pages={PAGE:cleared}),
+                                               ['review/'+PAGE+'/'+sid+'/ai','boxes/'+PAGE])
+        self.assertFalse(send(cleared,2,True)['error'])
+        self.assertEqual(self.repo.backup.call_count,2)
+
+    def test_older_backup_recovers_same_revision_anchor_from_history(self):
+        path = self.data/'archive.json'
+        self.assertTrue(backup.archive_guard.remember(path))
+        self.service.action('backupNow',{})
+        self.assertFalse(self.finish()['error'])
+        state = self.service.state/'result.json'
+        prior = json.loads(state.read_bytes())
+        for k in ('archiveDigest','selectionKeys','summary'):
+            prior.pop(k)
+        backup._write(state,prior)
+        changed = json.loads(path.read_bytes())
+        changed['data']['pages'][PAGE]['boxes']=[dict(id='1',key=1,x=0,y=0,w=10,h=10)]
+        path.write_text(json.dumps(changed))
+        self.service.action('backupNow',{})
+        self.assertIn(backup.CHANGED,self.finish()['error'])
+        self.repo.retain.assert_called_once()
+
     def test_replaced_valid_pdf_requires_explicit_relink(self):
         root = self.attach_pdf()
         cache = {}

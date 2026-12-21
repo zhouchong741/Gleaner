@@ -73,8 +73,9 @@ function examTools(pages,options={}){
  const p=pages[0]
  const target=options.focus||p
  // The thumbnail opens the paper. Layout belongs to the practice preview.
- const recorded=pages.find(q=>q.questions)
- const record=recorded?btn('runInfo:'+(target.questions?target:recorded).id,'识别记录','info'):''
+ const hasRecord=q=>q.questions||q.aiTasks||q.recoverAI
+ const recorded=pages.find(hasRecord)
+ const record=recorded?btn('runInfo:'+(hasRecord(target)?target:recorded).id,'识别记录','info'):''
  const manage=options.manage?'<hr>'+btn('rename:'+p.id,'重命名','pencil')+
   btn('removePaper:'+p.id,'删除整卷','trash','paper-remove','title="删除整份试卷"'):''
  const originals=(pages.some(q=>q.body)?sourceButton(target,pages):'')+matchButton(pages)

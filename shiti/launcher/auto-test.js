@@ -81,6 +81,38 @@ try{
  }
  closeDialog()
 
+ // A retry is a separate decision, even when the ordinary privacy check passed.
+ missing.retryAI='a'.repeat(32)
+ for(const batch of [false,true]){
+  if(batch){openExam(scan,{batch:true});confirmExam(scan.id)}
+  else resumePage(missing)
+  const go=$(batch?'#runExam':'#startAI')
+  $(batch?'#batchAgree':'#agree').click()
+  check(go.disabled&&$('#retryAIConsent')&&!$('#retryAIConsent').checked,'unknown result without guard')
+  if(batch)await handleExam('runExam',scan.id)
+  else await handleLive('recognize')
+  check(!submissions.length,'unknown result sent without consent')
+  $('#retryAIConsent').click()
+  check(!go.disabled,'explicit retry still disabled')
+  go.click()
+  const {params}=submissions.pop()
+  check((batch?params.pages.find(q=>q.id===missing.id):params).retry===missing.retryAI,'retry token')
+  if(batch)closeDialog()
+ }
+ delete missing.retryAI
+ missing.recoverAI=true
+ resumePage(missing)
+ check($('#startAI').textContent.includes('恢复本机结果')&& !$('#retryAIConsent'),'missing local recovery')
+ $('#agree').click()
+ $('#startAI').click()
+ check(submissions.pop().params.recoverAI,'local recovery must not silently send')
+ scan.teacher.pendingAlignment=true
+ resumePage(scan)
+ check(!$('#agree')&&$('#startAI').disabled&&!$('.proof-image')&&$('.source-button').textContent.includes('待重新对齐'),'stale alignment')
+ pdfDialog(scan)
+ check($('#sourcePreview').src.includes('pdf.png')&&!$('#sourcePreview').src.includes('aligned.png'),'stale original shown')
+ closeDialog()
+
  // A fresh load must be enough to recover the auto match without a manual report.
  loadLibrary(await request('library'))
  const p=examGroups()[0][0],st=state(p)
@@ -101,7 +133,8 @@ try{
  check($$('.mixed-preview .mix-note').length===1,'unexpected warnings')
  for(const mode of ['ai','original']){
   $('.mixed-preview [data-mix-index="1"] [data-mode="'+mode+'"]').click()
-  check(row(b).mode===mode,'switch '+mode)
+  const preview=livePreviews.get($('.mixed-preview'))
+  check(preview.rows[1].mode===mode&&row(b).mode==='original','preview-only switch '+mode)
  }
  closeDialog()
  check(JSON.stringify(st)===before,'preview mutated selections')

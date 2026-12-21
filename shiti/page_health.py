@@ -249,14 +249,14 @@ def verify_page(root, previous, documents=None):
 
     image('original.png')
     image('original.jpg')
-    if stage == 'local':
-        return checked
-    body = hashes['body.png']
-    ocr = json.loads((root/'body-ocr.json').read_bytes())
-    if body != page['body'] or ocr['sha256'] != body or not isinstance(ocr['rows'],list):
-        raise ValueError('试卷正文与文字记录不一致。')
-    shape = image('body.png')
-    image('preview.jpg')
+    shape = None
+    if stage != 'local':
+        body = hashes['body.png']
+        ocr = json.loads((root/'body-ocr.json').read_bytes())
+        if body != page['body'] or ocr['sha256'] != body or not isinstance(ocr['rows'],list):
+            raise ValueError('试卷正文与文字记录不一致。')
+        shape = image('body.png')
+        image('preview.jpg')
     teacher = page.get('teacher')
     if teacher is not None:
         path=root/'teacher.pdf'
@@ -276,7 +276,8 @@ def verify_page(root, previous, documents=None):
         else:
             documents.setdefault(sha,[]).append((path,page))
         image('pdf.png')
-        if (image('aligned.png')!=shape or
+        pending=teacher.get('pendingAlignment') is True and stage in ('local','prepared')
+        if (image('aligned.png')!=shape and not pending or
                 teacher.get('alignedSha',hashes['aligned.png'])!=hashes['aligned.png']):
             raise ValueError('原卷对齐记录不一致。')
     if stage == 'ready':

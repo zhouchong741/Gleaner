@@ -17,6 +17,7 @@ import time
 from backup_repo import Repository
 import page_health
 import archive_guard
+import paper_history
 
 DELAY = 300
 RESTORE_ROOT = Path.home()/'Library/Application Support/拾题备份/恢复'
@@ -25,6 +26,7 @@ PRIMARY = Path.home()/'.config/gleaner/primary-library'
 PREFIX = 'gleaner-snapshot-'
 INVALID = '资料库不完整或含链接，请检查资料后重试。'
 ROLLBACK = '校对记录比上次备份少或版本已回退，请核对资料库。'
+CHANGED = '索引内容异常或缺少错题、核对记录，请先通过本机历史核对。'
 
 
 def _read(file):
@@ -136,6 +138,8 @@ def fingerprint(folder, *, allow_new=False, verify=True, previous=None, verified
                 raise RuntimeError(INVALID) from exc
     if verify:
         page_health.check_originals(documents)
+        if archive.exists() and not archive_guard.receipt_matches(state):
+            raise RuntimeError(CHANGED)
     if verify and previous and not previous.keys()<=checked.keys():
         raise RuntimeError(INVALID)
     if verified is not None:
@@ -155,6 +159,28 @@ def prepare(folder, stage, original):
     fingerprint(stage, verify=False)
     if fingerprint(folder, allow_new=True, verify=False) != original:
         raise RuntimeError('复制期间资料发生变化，请重新备份。')
+
+
+def checked_index(archive, verified, previous, task):
+    data = archive['data']
+    stamp = archive_guard.content_digest(archive)
+    selections = archive_guard.selection_keys(data)
+    approved = archive.get('selectionDigest')
+    if (approved is not None and approved != archive_guard.content_digest(selections)
+            or approved is None and not set(selections).issuperset(previous.get('selectionKeys', []))):
+        raise RuntimeError(CHANGED)
+    if previous.get('records', {}).get('rev') == archive['rev']:
+        anchors = [previous['archiveDigest']] if previous.get('archiveDigest') else task.get('legacyDigests', [])
+        if any(old != stamp for old in anchors):
+            raise RuntimeError(CHANGED)
+    hidden = paper_history.hidden_ids(archive)
+    pages = {pid:row for pid,row in verified.items() if pid not in hidden and not row.get('unfinished')}
+    entries = [data.get('pages', {}).get(pid, {}) for pid in pages]
+    summary = dict(papers=len({row['group'] for row in pages.values()}), pages=len(pages),
+                   boxes=sum(len(p.get('boxes', [])) for p in entries),
+                   reviews=sum(len(v) for p in entries for v in p.get('printReviews', {}).values()),
+                   attachments=sum('pdfSha' in v for v in pages.values()))
+    return dict(archiveDigest=stamp, selectionKeys=selections, summary=summary)
 
 
 def transfer(state, ticket, repo):
@@ -185,17 +211,18 @@ def transfer(state, ticket, repo):
                 if (any(records[k]<n for k,n in result.get('records',{}).items())
                         or not keys.issuperset(result.get('recordKeys',[]))):
                     raise RuntimeError(ROLLBACK)
+                index = checked_index(archive, verified, result, task)
                 snapshot = repo.backup(stage)
                 if before != fingerprint(stage,verify=False):
                     raise RuntimeError(INVALID)
                 result.update(signature=task['signature'], last=snapshot, verified=verified,
-                              records=records,recordKeys=sorted(keys))
+                              records=records,recordKeys=sorted(keys), **index)
                 try:
                     repo.retain(snapshot['id'])
                 except Exception:
                     result['warning'] = '备份已完成，旧备份清理未确认。可点「立即备份」重试。'
             except Exception as exc:
-                result['error'] = (str(exc)+' 未清理原备份。' if isinstance(exc,page_health.OriginalError) or str(exc) in (INVALID,ROLLBACK) else
+                result['error'] = (str(exc)+' 未清理原备份。' if isinstance(exc,page_health.OriginalError) or str(exc) in (INVALID,ROLLBACK,CHANGED) else
                                    '备份未完成，请检查网络、远端空间和本机备份配置。')
             result['finished'] = time.time()
             _write(state/'result.json', result)
@@ -273,7 +300,7 @@ class Backups:
         self.library = '' if primary.is_file() and primary.read_text().strip() == str(folder) else identity
         self.repo = factory(self.library)
         self.phase, self.error, self.message = 'idle', '', ''
-        self.snapshots = self.restored = self.last = None
+        self.snapshots = self.restored = self.last = self.summary = None
         self.processes = []
         self.ticket, self.next_at, self.dirty = None, 0, False
         self.enabled = False
@@ -285,6 +312,7 @@ class Backups:
         self.enabled = (_read(pref).get('enabled') is True) if pref.exists() else not self.library
         result = _read(self.state/'result.json')
         self.last = result.get('last')
+        self.summary = result.get('summary')
         self.error = result.get('error', '')
         self.message = result.get('warning', '')
         self.ticket = result.get('ticket')
@@ -342,6 +370,7 @@ class Backups:
             self.error = '上次上传中断，资料仍在本机。'
         else:
             self.last = result.get('last')
+            self.summary = result.get('summary')
             self.error = result.get('error', '')
             self.message = result.get('warning') or ('' if self.error else '备份已完成')
             if not self.error and result.get('signature') == self.signature and self.signature:
@@ -358,7 +387,7 @@ class Backups:
         return dict(configured=self.ready, enabled=self.enabled, phase=self.phase, message=self.message,
                     dirty=self.dirty, error=self.error, last=self.last, snapshots=self.snapshots,
                     nextAt=int(self.next_at*1000) if self.dirty and self.enabled else 0,
-                    restored=self.restored)
+                    restored=self.restored, summary=self.summary)
 
     def upload(self, manual=False):
         signature = fingerprint(self.folder, allow_new=not self.strict, verify=False)
@@ -377,6 +406,13 @@ class Backups:
         try:
             prepare(self.folder, stage, signature)
             task = dict(ticket=ticket, signature=signature, started=self.clock())
+            prior = _read(self.state/'result.json')
+            if prior.get('records') and not prior.get('archiveDigest'):
+                # Older clients saved only counts. Use a matching local recovery
+                # point when available, without editing the original archive.
+                rev = prior['records'].get('rev')
+                task['legacyDigests'] = [archive_guard.content_digest(json.loads(raw))
+                                         for row,raw in archive_guard.snapshots(self.folder) if row['rev']==rev]
             pending = self.state/'pending.json'
             _write(pending, task)
             proc = self.launch(self.state, ticket, self.library)
@@ -457,6 +493,8 @@ class Backups:
                     self.snapshots = [dict(row, source='当前资料库' if row['library'] == self.library
                                            else '其他资料库') for row in rows]
                     self.last = next((row for row in rows if row['library'] == self.library), None)
+                    result = _read(self.state/'result.json')
+                    self.summary = result.get('summary') if self.last and self.last['id']==(result.get('last') or {}).get('id') else None
                     self.message = '' if rows else '还没有云端快照。'
         except Exception as exc:
             with self.mutex:

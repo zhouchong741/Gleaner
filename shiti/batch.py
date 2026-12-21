@@ -46,6 +46,7 @@ def _checked_pages(params):
             raise ValueError(f'第 {part} 页正文或本地 OCR 已变化，请重新检查本页。') from None
         if page['stage'] == 'prepared':
             eng.check_original(root,page,item.get('originalVersion'),item.get('originalSha'))
+            eng.check_retry(root,page,item.get('retry'),item.get('recoverAI'))
     return pages, approved
 
 
@@ -92,7 +93,8 @@ def identify_group(params, progress, key_channel=None):
             notify('正在核对本页正文')
             try:
                 item = approved[page['id']]
-                eng.identify(page['id'], page['body'], notify, key_provider=get_key,
+                eng.identify(page['id'], page['body'], notify, key_provider=get_key,retry=item.get('retry'),
+                             local_only=item.get('recoverAI',False),
                              original_version=item.get('originalVersion'), original_sha=item.get('originalSha'))
             except Exception as exc:
                 detail = _failure(exc)

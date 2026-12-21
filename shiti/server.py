@@ -79,9 +79,16 @@ def save(payload,backups=None):
         rev=old['rev']+1
         merged=paper_history.merge_save(old,data)
         archive_guard.check(dict(old,data=merged))
+        if (not any(archive_guard.issues(old['data'])) and not archive_guard.receipt_matches(old)):
+            raise Conflict('磁盘中的错题或核对记录有变化，请先留存本地编辑并核对索引历史。')
         with page_tx.LOCK:
             eng.validate_edits(old['data'],merged)
+        archive_guard.validate_removals(old['data'],merged,payload.get('edits',[]))
         updated=dict(old,rev=rev,data=merged)
+        # Only attest a complete, validated index. Never bless damaged, isolated
+        # pages simply because the user edited another paper.
+        if not any(archive_guard.issues(merged)):
+            updated['selectionDigest']=archive_guard.content_digest(archive_guard.selection_keys(merged))
         updated.pop('lastSave',None)
         if operation:updated['lastSave']=operation
         write(STATE,updated)
@@ -186,7 +193,8 @@ def perform(kind,params,raw,progress):
         progress('Apple Vision 正在重新识别正文')
         return eng.prepare(root,params.get('rect'),params.get('angle',0))
     if kind=='recognize':
-        return eng.identify(ident,params['sha'],progress,key_channel=key_channel,
+        return eng.identify(ident,params['sha'],progress,key_channel=key_channel,retry=params.get('retry'),
+                            local_only=params.get('recoverAI',False),
                             original_version=params.get('originalVersion'),original_sha=params.get('originalSha'))
     if kind=='pdf':
         if not raw and not params.get('version'):
@@ -310,6 +318,9 @@ class Handler(BaseHTTPRequestHandler):
                     status=backups.status() if backups else backup.unavailable()
                 return self.send(status)
             if op=='library':return self.send(self.library_snapshot({}))
+            if op=='aiTasks' and len(parts)==3:
+                with MUTEX:
+                    return self.send(eng.ai_tasks.summary(eng.get_root(parts[2])))
             if op=='ping':return self.send({'ok':not getattr(self.server,'stopping',False)})
             if op=='job' and len(parts)==3:
                 with MUTEX:
@@ -538,8 +549,10 @@ def main():
                 time.sleep(.12)
         page_tx.recover(HOME)
         try:
-            archive()
-            recovery=False
+            saved=archive()
+            # Keep the existing per-page quarantine for malformed entries. If
+            # a well-formed index lost records, don't promote it into history.
+            recovery=not any(archive_guard.issues(saved['data'])) and not archive_guard.receipt_matches(saved)
         except eng.page_health.BROKEN:
             recovery=True
         if not recovery:

@@ -83,11 +83,28 @@ class SourceAI(unittest.TestCase):
             self.assertEqual(model.call_count,1)
             model.side_effect=None
             model.return_value=self.result
+            with self.assertRaisesRegex(ValueError,'再次计费'):
+                source_ai.run(*args)
+            self.assertEqual(model.call_count,1)
+            self.params['pages'][0]['retry']=preview()['retries'][self.id]
             report=source_ai.run(*args)
             self.assertEqual(preview()['pages'],report['pages'])
             self.assertNotIn('failed',preview())
             self.assertFalse(marker.exists())
             self.assertEqual(model.call_count,2)
+
+    def test_match_replays_after_interrupted_local_layout(self):
+        args=(self.params,self.archive,lambda _:None,None)
+        with patch.object(engine,'recognition_key',return_value='offline') as key,patch.object(
+                source_ai.deepseek,'predict',return_value=self.result) as model:
+            with patch.object(source_ai,'_page',side_effect=OSError('disk')):
+                with self.assertRaises(OSError):
+                    source_ai.run(*args)
+            self.assertEqual(engine.ai_tasks.summary(self.root)['match']['state'],'received')
+            self.assertTrue(source_ai.run(*args)['pages'])
+            key.assert_called_once()
+            model.assert_called_once()
+            self.assertEqual(engine.ai_tasks.summary(self.root)['match']['state'],'done')
 
     def test_preview_sources_partial_hits_without_writes_or_keys(self):
         # Only the first page and the last page have usable 1.5 caches.

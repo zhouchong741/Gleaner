@@ -255,7 +255,17 @@ class WholePaper(unittest.TestCase):
                          ['ready','ready','prepared','prepared'])
         self.predict.reset_mock()
         self.predict.side_effect=self.fake
+        with self.assertRaisesRegex(ValueError,'再次计费'):
+            self.run_batch()
+        self.predict.assert_not_called()
+        root=self.pages[2]
+        page,_=engine.indexed_page(root,engine.page_version(root))
+        self.assertEqual(page['aiTasks']['recognize']['state'],'unknown')
+        self.assertNotIn('key-test-fixture',(root/engine.ai_tasks.FILE).read_text())
+        item=next(p for p in self.params['pages'] if p['id']==root.name)
+        item['retry']=page['retryAI']
         self.assertEqual(self.run_batch()['completed'],4)
+        self.assertEqual(engine.ai_tasks.summary(root)['recognize']['count'],2)
         self.assertEqual([c.args[0].parent for c in self.predict.call_args_list],self.pages[2:])
         self.assertEqual(self.keys.call_count,2)
 
@@ -272,11 +282,41 @@ class WholePaper(unittest.TestCase):
                 self.run_batch()
         self.assertEqual(self.predict.call_count,1)
         self.assertFalse((self.pages[0]/'deepseek/prediction.json').exists())
+        root=self.pages[0]
+        page,_=engine.indexed_page(root,engine.page_version(root))
+        self.assertTrue(page['recoverAI'])
+        self.assertNotIn('retryAI',page)
+        self.assertEqual(page['aiTasks']['recognize']['state'],'received')
         self.assertEqual(self.run_batch()['completed'],4)
         self.assertEqual(self.predict.call_count,4)
         self.assertEqual([c.args[0] for c in self.predict.call_args_list],
                          [p/'body.png' for p in self.pages])
         self.assertTrue(all(engine.read(p/'page.json')['stage']=='ready' for p in self.pages))
+
+    def test_disappeared_local_result_cannot_turn_into_paid_request(self):
+        self.params['pages'][0]['recoverAI']=True
+        with self.assertRaisesRegex(ValueError,'没有发送'):
+            self.run_batch()
+        self.predict.assert_not_called()
+        self.keys.assert_not_called()
+
+    def test_receipt_lost_twice_requires_fresh_confirmation(self):
+        root=self.pages[0]
+        item=self.params['pages'][-1]
+        def interrupted(body,**kw):
+            kw['on_usage'](dict(usage={'total_tokens':175},elapsed=1.2))
+            raise OSError('test disconnect')
+        self.predict.side_effect=interrupted
+        for attempt in (1,2):
+            with self.assertRaises(RuntimeError):
+                self.run_batch()
+            with self.assertRaisesRegex(ValueError,'再次计费'):
+                self.run_batch()
+            page,_=engine.indexed_page(root,engine.page_version(root))
+            self.assertEqual(page['aiTasks']['recognize']['tokens'],175*attempt)
+            self.assertEqual(page['aiTasks']['recognize']['elapsed'],1.2*attempt)
+            item['retry']=page['retryAI']
+        self.assertEqual(self.predict.call_count,2)
 
 
 if __name__ == '__main__':

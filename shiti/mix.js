@@ -68,7 +68,7 @@ function prepareSources(pages){
     for(const {p,stamp} of group){
      if(printMatches.get(p.id)?.pending!==pending||p!==findPage(p.id)||printStamp(p)!==stamp)continue
      const page=result.pages.find(r=>r.id===p.id&&r.version===p.teacher.version)
-     printMatches.set(p.id,{stamp,page,failed:result.failed?.includes(p.id),bands:result.bands?.[p.id]})
+     printMatches.set(p.id,{stamp,page,retry:result.retries?.[p.id],failed:result.failed?.includes(p.id),bands:result.bands?.[p.id]})
     }
    }finally{
     for(const {p} of group)if(printMatches.get(p.id)?.pending===pending)printMatches.delete(p.id)

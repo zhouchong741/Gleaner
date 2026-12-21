@@ -15,6 +15,7 @@ import cloud
 import deepseek
 import editor
 import registration
+import ai_tasks
 
 SUBJECTS = ('数学', '语文', '英语')
 STUDY = {'topic': cloud.s, 'answer': cloud.s, 'explain': cloud.s}
@@ -171,9 +172,9 @@ def run(root: Path, key: str, subject: str = '数学', cached: Path | None = Non
         if not isinstance(key, str) or not key.strip():
             raise ValueError('请在本机输入 DeepSeek API Key。')
         usage = root / f'deepseek-usage-{time.time_ns()}.json'
-        result = deepseek.predict(
-            body, key=key, prompt=f'学科：小学{subject}。\n' + PROMPT, schema=SCHEMA,
-            on_usage=lambda info: analyze.write_json(usage, info))
+        result = ai_tasks.submit(root,'recognize',ai_tasks.identity(sha,subject),
+            lambda record: deepseek.predict(body, key=key, prompt=f'学科：小学{subject}。\n' + PROMPT,
+                                             schema=SCHEMA, on_usage=record),usage)
     else:
         result = json.loads(Path(cached).read_text(encoding='utf-8'))
     if analyze.digest(body) != sha:
@@ -184,6 +185,8 @@ def run(root: Path, key: str, subject: str = '数学', cached: Path | None = Non
         result['run']['subject'] = subject
         _save(out / 'response.json', result)
     _validate(result, sha)
+    if cached is None:
+        ai_tasks.mark(root,'recognize',ai_tasks.identity(sha,subject),'received',result['run'])
     if destination is not None:
         out = destination
         out.mkdir(mode=0o700)

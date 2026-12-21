@@ -142,6 +142,8 @@ function examWorkspace(pages){
 function confirmExam(id){
  const pages=examPages(findPage(id)),pending=examPending(pages)
  if(!inExam()||!pending.length||pending.some(p=>!p.body))return
+ const stale=pending.find(p=>p.teacher?.pendingAlignment)
+ if(stale)return modal('原卷待重新对齐',`<p>第 ${stale.part} 页的正文已变化。请先重新对齐或移除本页关联，再处理整卷。</p>`,sourceButton(stale),'small')
  const done=pages.length-pending.length,paired=pending.some(p=>p.teacher)
  const review=paired?`<div class="proof-grid">${pending.map(p=>`<section>
   <div class="splitrow"><strong>第 ${p.part} 页</strong>${p.teacher?(p.teacher.reliable?'':tag('核对对齐位置','orange')):tag('仅识别','purple')}</div>
@@ -151,7 +153,7 @@ function confirmExam(id){
  modal('确认整卷识别',`<h4>${esc(pages[0].title)}</h4><p>共 ${pages.length} 页，本次识别 <b>${pending.length} 页</b>。${done?'已识别的 '+done+' 页将跳过。':''}</p>
  ${review}${recognitionConsent(pages,true)}`,
  btn('close','返回检查')+btn('runExam:'+id,'开始识别 '+pending.length+' 页'+(paired?'并自动匹配':''),'spark','primary','id="runExam" disabled'),'exam-approval'+(paired?' paired-exam':''))
- $('#batchAgree').onchange=e=>{$('#runExam').disabled=!e.target.checked}
+ for(const field of [$('#batchAgree'),$('#retryAIConsent')])if(field)field.onchange=()=>{$('#runExam').disabled=!canStartAI(true)}
 }
 function examEditorBar(p){
  const pages=examPages(p)

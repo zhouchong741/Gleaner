@@ -55,6 +55,7 @@ try{
  check(!idle()&&$('#backupToggle').disabled&&$('#backupHistory').disabled,'no unconfigured actions')
  state.configured=true
  state.last=previous
+ state.summary={papers:2,pages:5,boxes:11,reviews:1,attachments:5}
  state.nextAt=Date.now()+90000
  desktopCommand('home')
  desktopCommand('settings')
@@ -70,6 +71,7 @@ try{
  await until(()=>badge()==='正在加密备份'&&!idle(),'busy')
  await until(()=>badge()==='操作失败'&&idle(),'error')
  check($('#backupLast').textContent.includes('2026-09-'),'previous backup survives failed upload')
+ check(!$('#backupCounts').hidden&&$('#backupCounts').textContent.includes('11 道错题 · 1 条核对记录'),'verified counts')
  check(!$('#backupPanel [data-backup-message] i')&&$('#backupPanel').textContent.includes('<i>一</i>'),'unsafe error')
  hit('#backupNow')
  await until(()=>badge()==='已备份'&&idle(),'manual backup with automation off')

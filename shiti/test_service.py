@@ -90,6 +90,28 @@ class LocalLibrary(unittest.TestCase):
         self.assertEqual(self.call('library')['data']['name'],'C')
         self.assertEqual(len(self.call('localHistory')),2)
 
+    def test_record_removal_needs_explicit_edit_and_corruption_is_not_promoted(self):
+        root=engine.allocate('保护历史')
+        engine.set_meta(root,stage='prepared')
+        sid='f'*32
+        box=dict(key=1,x=0,y=0,w=10,h=10,studyId=sid)
+        entry=dict(boxes=[box],printReviews={sid:{'ai':'stamp'}})
+        data=dict(pages={root.name:entry},notes={},corrections={})
+        self.call('save',dict(rev=0,data=data))
+        saved=engine.read(web.STATE)
+        self.assertTrue(web.archive_guard.receipt_matches(saved))
+        cleared=dict(data,pages={root.name:dict(boxes=[])})
+        self.call('save',dict(rev=1,data=cleared),expected=400)
+        self.assertEqual(engine.read(web.STATE),saved)
+        engine.write(web.STATE,dict(saved,data=cleared))
+        self.assertFalse(web.archive_guard.remember(web.STATE))
+        self.call('save',dict(rev=1,data=dict(cleared,name='新名字')),expected=409)
+        self.assertEqual(len(self.call('localHistory')),1)
+        engine.write(web.STATE,saved)
+        self.call('save',dict(rev=1,data=cleared,edits=['boxes/'+root.name,f'review/{root.name}/{sid}/ai']))
+        self.assertTrue(web.archive_guard.receipt_matches(engine.read(web.STATE)))
+        self.assertEqual(len(self.call('localHistory')),2)
+
     def test_scanner_queries_are_authenticated_exclusive_and_read_only(self):
         item=dict(id='a'*64,name='模拟平板',transport='network')
         with patch.object(engine,'scanner_query',return_value=[item]) as query:

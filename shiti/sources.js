@@ -10,6 +10,8 @@ const editorWindow=()=>$('#editor')?.contentWindow
 
 function sourceButton(p,pages=[p]){
  const linked=pages.filter(q=>q.teacher)
+ const pending=linked.find(q=>q.teacher.pendingAlignment)
+ if(pending)return btn('pdf:'+pending.id,'管理原卷 '+tag('待重新对齐','orange'),'file','source-button')
  if(!linked.length)return btn('pdf:'+p.id,'添加原卷','upload','source-button soft','aria-label="添加原卷" title="添加原卷"')
  const partial=linked.length<pages.length
  const aligned=linked.every(q=>q.teacher.reliable)
@@ -43,7 +45,7 @@ function pickerFile(){
 function pdfDialog(p){
  if(!p)return
  const group=examPages(p)
- if(!group.some(q=>q.body)){
+ if(!group.some(q=>q.body)||p.teacher?.pendingAlignment&&!p.body){
   modal('请先裁切正文','<p>需要先确认批改卷的正文范围，才能与原版试卷对齐。</p>',btn('correct:'+p.id,'裁切本页','scan','primary'),'small')
   return
  }
@@ -57,7 +59,7 @@ function differentSource(doc){
  return number!==t.number||rotation!==(t.rotation||0)||half!==(t.half||'full')
 }
 function mappingChanged(doc){
- return differentSource(doc)||!!doc.rect?.some((v,i)=>v!==doc.p.teacher.rect?.[i])
+ return !!doc.p.teacher.pendingAlignment||differentSource(doc)||!!doc.rect?.some((v,i)=>v!==doc.p.teacher.rect?.[i])
 }
 function sourceDescription(doc){
  const {number,rotation,half}=doc.choice
@@ -87,10 +89,10 @@ function renderManager(doc){
    ${btn('pdfCrop','手动框选','scan')}</div>`:''
   const body=`<section class="saved-pdf" id="pdfDrop">${head+pager+pickerFile()+controls+error}
    <div class="align-compare"><div><strong>批改卷正文</strong><img src="${fileURL(p,'preview.jpg')}" alt="批改卷正文"></div>
-   <div><strong>原版试卷</strong><img id="sourcePreview" src="${fileURL(p,'aligned.png')}" alt="原版试卷预览"></div></div></section>`
+   <div><strong>原版试卷</strong><img id="sourcePreview" src="${fileURL(p,t.pendingAlignment?'pdf.png':'aligned.png')}" alt="原版试卷预览"></div></div></section>`
   const actions=editing?'<small class="grow" id="mappingHint"></small>'+btn('cancelMapping','取消调整')+
    btn('saveAlignment','保存并重新对齐','','primary','id="saveAlignment" disabled'):
-   btn('removePdf','移除本页','trash','link remove-source')+'<div class="grow"></div>'+btn('editMapping','调整匹配位置','pencil')+btn('close','完成','','primary')
+   btn('removePdf','移除本页','trash','link remove-source')+'<div class="grow"></div>'+btn('editMapping',t.pendingAlignment?'重新对齐':'调整匹配位置','pencil')+btn('close','完成','','primary')
   modal('管理原卷',body,actions,'source-dialog attached'+(editing?' adjusting':''))
   if(editing)$('.pdf-controls').onchange=()=>{
    doc.choice={number:Number($('#pdfPage').value),rotation:Number($('#pdfRotation').value),half:$('#pdfPart').value}
@@ -136,7 +138,7 @@ async function refreshMapping(doc){
  const seq=++doc.serial,changed=mappingChanged(doc)
  const preview=$('#sourcePreview'),save=$('#saveAlignment'),crop=$('[data-do="pdfCrop"]')
  const active=()=>pdfSession===doc&&seq===doc.serial&&preview.isConnected
- $('#mappingStatus').innerHTML=tag(changed?'未保存':t.reliable?'已对齐':'请核对位置',!changed&&t.reliable?'green':'orange')+sourceDescription(doc)
+ $('#mappingStatus').innerHTML=tag(t.pendingAlignment?'待重新对齐':changed?'未保存':t.reliable?'已对齐':'请核对位置',!changed&&t.reliable?'green':'orange')+sourceDescription(doc)
  if(!save)return
  $('#pdfError').textContent=''
  const notice=p.questions?'保存后需重新匹配本页原题。':'仅更新当前扫描页。'
@@ -145,7 +147,7 @@ async function refreshMapping(doc){
  save.disabled=crop.disabled=true
  preview.setAttribute('aria-busy','true')
  try{
-  let full=fileURL(p,'pdf.png'),src=fileURL(p,'aligned.png')
+  let full=fileURL(p,'pdf.png'),src=t.pendingAlignment?full:fileURL(p,'aligned.png')
   if(differentSource(doc)){
    const img=await rawSheet(doc,choice.number)
    if(!active())return

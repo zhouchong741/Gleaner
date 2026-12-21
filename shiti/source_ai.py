@@ -14,6 +14,7 @@ import engine as eng
 import bands
 import cloud
 import deepseek
+import ai_tasks
 
 SCHEMA=cloud.obj(matches=cloud.array(cloud.obj(
     index=cloud.num, matched={'type':'boolean'}, title=cloud.s, instruction=cloud.s,
@@ -120,12 +121,17 @@ def _edges(b, height, rows, first, last, left, right, instruction):
     return first,last,left,right
 
 
-def _decode(result, p, root, boxes, rows):
+def _ordered(result,boxes):
     raw=result.get('matches')
     if not isinstance(raw,list) or len(raw)!=len(boxes) or any(not isinstance(q,dict) for q in raw):
         raise ValueError('云端返回的题数不符。')
     by_index={q.get('index'):q for q in raw if type(q.get('index')) is int}
     if set(by_index)!=set(range(1,len(boxes)+1)):raise ValueError('云端返回的题目序号不符。')
+    return by_index
+
+
+def _decode(result, p, root, boxes, rows):
+    by_index=_ordered(result,boxes)
     output=[]
     height=900*p['shape'][1]/p['shape'][0]
     for index,b in enumerate(boxes,1):
@@ -191,6 +197,7 @@ def preview_sources(params,archive):
         raise ValueError('选框已更新，请重新打开预览。')
     found={}
     failed=[]
+    retries={}
     print_bands={}
     for item in params['pages']:
         try:
@@ -203,6 +210,9 @@ def preview_sources(params,archive):
             if result is not None:
                 found[p['id']]=_page(result,p,root,boxes,rows)
             else:
+                token=ai_tasks.retry_id(root,'match',ai_tasks.identity(signature,_selection(p,boxes)))
+                if token:
+                    retries[p['id']]=token
                 marker=root/'deepseek/match-failure.json'
                 if marker.is_file() and not marker.is_symlink() and eng.read(marker)==_selection(p,boxes):
                     failed.append(p['id'])
@@ -211,6 +221,7 @@ def preview_sources(params,archive):
             continue
     preview=dict(pages=sorted(found.values(),key=lambda page:page['part']))
     if failed:preview['failed']=failed
+    if retries:preview['retries']=retries
     if print_bands:
         preview['bands']=print_bands
     return preview
@@ -244,6 +255,12 @@ def match_initial(page, approved_sha, progress, get_key):
 
 def run(params, archive, progress, key_channel, *, cached_only=False, key_provider=None):
     plan=_plan(params,archive)
+    approvals={item['id']:item.get('retry') for item in params['pages']}
+    if not cached_only:
+        # Validate every page before asking for a key or billing the first page.
+        for p,root,boxes,_,_,_,signature in plan:
+            if _cached(root/'deepseek'/('source-'+signature+'.json'),p,boxes) is None:
+                ai_tasks.check(root,'match',ai_tasks.identity(signature,_selection(p,boxes)),approvals[p['id']])
     done=[]
     key=None
     total=len(plan)
@@ -254,8 +271,11 @@ def run(params, archive, progress, key_channel, *, cached_only=False, key_provid
             cache=root/'deepseek'/('source-'+signature+'.json')
             result=_cached(cache,p,boxes)
             miss=result is None
+            selection=_selection(p,boxes)
+            task=ai_tasks.identity(signature,selection)
             if miss:
                 if cached_only:return None
+                ai_tasks.check(root,'match',task,approvals[p['id']])
                 if key is None:key=key_provider() if key_provider else eng.recognition_key(report,key_channel)
                 report('DeepSeek 正在从原版试卷中定位题干和配图')
                 with tempfile.TemporaryDirectory(dir=eng.HOME) as temp:
@@ -270,10 +290,16 @@ def run(params, archive, progress, key_channel, *, cached_only=False, key_provid
                     # Only a submitted job can fail. Store no provider response,
                     # selection text or credentials in the retry marker.
                     marker=root/'deepseek/match-failure.json'
-                    selection=_selection(p,boxes)
                     try:
-                        result=deepseek.predict(image,key=key,prompt=prompt,schema=SCHEMA,
-                                                on_usage=lambda usage:eng.write(receipt,usage))
+                        result=ai_tasks.submit(root,'match',task,
+                            lambda record:deepseek.predict(image,key=key,prompt=prompt,schema=SCHEMA,
+                                                           on_usage=record),receipt)
+                        _ordered(result,boxes)
+                        if not isinstance(result.get('run'),dict) or not result['run'].get('model'):
+                            raise ValueError('云端返回的匹配记录不完整。')
+                        # Cache before local geometry work, which may itself be interrupted.
+                        eng.write(cache,{**result,'_selection':selection})
+                        ai_tasks.mark(root,'match',task,'received',result['run'])
                         report('正在核对原题范围，准备本机原图')
                         page=_page(result,p,root,boxes,rows)
                     except Exception:
@@ -281,11 +307,12 @@ def run(params, archive, progress, key_channel, *, cached_only=False, key_provid
                             try:eng.write(marker,selection)
                             except OSError:pass
                         raise
-                    eng.write(cache,{**result,'_selection':selection})
-                    try:marker.unlink(missing_ok=True)
-                    except OSError:pass
             else:
                 page=_page(result,p,root,boxes,rows)
+            if not cached_only:
+                ai_tasks.mark(root,'match',task,'done',result['run'])
+                try:(root/'deepseek/match-failure.json').unlink(missing_ok=True)
+                except OSError:pass
             done.append(page)
             report('本页匹配已保存')
         return dict(id=params['id'],pages=done)

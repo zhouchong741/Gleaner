@@ -149,7 +149,7 @@ function reviewQuiz(i,flow=null){
     if(!Object.keys(entry).length)delete reviews[b.studyId]
     if(!Object.keys(reviews).length)delete state(p).printReviews
    }else entry[mode]=stamp
-   save()
+   save(checked?'review/'+p.id+'/'+b.studyId+'/'+mode:null)
    await flush()
    if(flow){
     if(dialog.isConnected)flow.done()

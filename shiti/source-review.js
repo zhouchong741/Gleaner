@@ -66,7 +66,8 @@ function validReview(result){
 }
 function matchParams(id,list){
  const pages=list.map(q=>({
-  id:q.id,version:q.teacher.version,body:q.body,alignedSha:q.teacher.alignedSha,keys:draft(q).map(b=>b.key)
+  id:q.id,version:q.teacher.version,body:q.body,alignedSha:q.teacher.alignedSha,keys:draft(q).map(b=>b.key),
+  retry:printMatches.get(q.id)?.retry
  }))
  return {id,pages,rev}
 }
@@ -92,16 +93,17 @@ async function askSourceAI(id,pageOnly=false){
  ${skip.length?`<p>第 ${skip.map(q=>q.part).join('、')} 页还没有原版试卷，本次跳过。</p>`:''}
  ${uncertain?'<div class="notice caution">部分页面对齐可信度较低，请先检查对应关系。</div>':''}
  <div class="notice">${icon('info',17)}<span>仅发送上方原版正文图片、已识别的印刷文字和选区位置给 DeepSeek。不会发送整份文件、手写扫描图、笔记或答案。按 API 用量计费。</span></div>
+ ${retryConsent(list.filter(q=>printMatches.get(q.id)?.retry),'retryMatchConsent')}
  <label class="agree"><input type="checkbox" id="approveMatch">已核对发送范围，不含姓名、班级等个人信息</label>`,
  btn('close','取消')+btn('runMatch:'+id,'开始云端匹配','spark','primary','id="runMatch" disabled'),'ai-match')
  // Bind the exact displayed pages and selections to this dialog. A retry must
  // never expand to the whole exam when the user confirms or resumes the job.
  matchApprovals.set($('#runMatch'),{all,list,stamps:all.map(printStamp)})
- $('#approveMatch').onchange=e=>$('#runMatch').disabled=!e.target.checked
+ for(const field of [$('#approveMatch'),$('#retryMatchConsent')])if(field)field.onchange=()=>$('#runMatch').disabled=!$('#approveMatch').checked||$('#retryMatchConsent')?.checked===false
 }
 async function runSourceMatch(id,resume=null){
  const button=$('#runMatch'),approval=matchApprovals.get(button)
- if(busy||(!resume&&(!approval||!$('#approveMatch')?.checked||button.dataset.do!=='runMatch:'+id)))return
+ if(busy||(!resume&&(!approval||!$('#approveMatch')?.checked||$('#retryMatchConsent')?.checked===false||button.dataset.do!=='runMatch:'+id)))return
  busy=true
  try{
   // Persist the current selections and bind the request to the saved revision.
@@ -196,12 +198,19 @@ async function sourceDecision(action,id){
     st.originalRun=page
    }
   }
-  invalidateSelections()
+ }catch(e){data.pages=before;invalidateSelections();throw e}
+ // Roll back only an invalid local transformation, never a submitted save.
+ invalidateSelections()
+ quiz=study=null
+ const target=result.pages.some(q=>q.id===current?.id)?current:p
+ busy=true
+ try{
   save()
   await flush()
- }catch(e){data.pages=before;invalidateSelections();throw e}
- quiz=null
- const target=result.pages.some(q=>q.id===current?.id)?current:p
+ }catch(e){
+  if(route==='spark'&&current===target)openComparisonAfterUpdate(target)
+  throw e
+ }finally{busy=false}
  openComparisonAfterUpdate(target)
  toast(undo?'已还原原有选框和题面':'已采用 '+result.pages.reduce((n,q)=>n+q.items.length,0)+' 道原版题目，可随时返回核对')
 }

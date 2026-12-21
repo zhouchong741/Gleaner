@@ -19,6 +19,7 @@ import paper_history
 import page_health
 import page_tx
 import archive_guard
+import ai_tasks
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -98,7 +99,7 @@ def archived_page(ident):
 def set_meta(root,*,destination=None,**kw):
     path = root/'page.json'
     data = read(path)
-    if 'teacher' in kw or 'body' in kw:
+    if any(k in kw and kw[k]!=data.get(k) for k in ('teacher','body')):
         data.pop('autoMatch',None)
     data.update(kw)
     write(destination or path,data)
@@ -393,6 +394,48 @@ def publish(root,folder,names,*,remove=(),**fields):
     return meta
 
 
+def recrop_teacher(root,stage,meta,body,angle,names):
+    """Only publish a replacement alignment alongside the body it belongs to."""
+    linked=meta.get('teacher')
+    if not linked or body and body==meta.get('body') and not linked.get('pendingAlignment'):
+        return linked
+    base=linked.get('alignedAtAngle',meta.get('angle',0))
+    pending=dict(linked,pendingAlignment=True,alignedAtAngle=base)
+    if not body:
+        return pending
+    import teacher
+    delta=(angle-base)%360
+    rotation=(linked.get('rotation',0)+delta)%360
+    half=linked.get('half','full')
+    if half!='full':
+        # Left/right are measured after rotation. A quarter turn would
+        # require a top/bottom split that the original mapping cannot express.
+        if delta in (90,270):
+            return pending
+        if delta==180:
+            half='right' if half=='left' else 'left'
+    try:
+        source=root/'teacher.pdf'
+        if source.is_symlink() or not source.is_file():
+            return pending
+        sha=analyze.digest(source)
+        if linked.get('pdfSha',sha)!=sha:
+            return pending
+        number=linked.get('number',1)
+        count=teacher.render(source,number,stage/'pdf.png',half,rotation)
+        result=teacher.align(stage/'body.png',stage/'pdf.png',stage/'aligned.png')
+        if not result.get('reliable'):
+            return pending
+        result.update(number=number,count=count,half=half,rotation=rotation,version=secrets.token_hex(6),
+                      pdfSha=sha,alignedSha=analyze.digest(stage/'aligned.png'))
+        if linked.get('kind'):
+            result['kind']=linked['kind']
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+        return pending
+    names.extend(['pdf.png','aligned.png'])
+    return result
+
+
 def prepare(root,rect=None,angle=0):
     meta=read(root/'page.json')
     if meta['stage']=='ready' or (root/'deepseek/prediction.json').exists():
@@ -417,7 +460,8 @@ def prepare(root,rect=None,angle=0):
             except (ValueError,IndexError):
                 preview(im,p/'original.jpg')
                 return publish(root,p,['original.jpg'],stage='local',angle=angle,rect=[0,0,1,1],body=None,
-                     warning='未能自动定位正文。请手动框选不含个人信息的题目区域。',teacher=None)
+                     warning='未能自动定位正文。请手动框选不含个人信息的题目区域。',
+                     teacher=recrop_teacher(root,p,meta,None,angle,[]))
         info=read(p/'body-ocr.json')
         info['bounds']=box
         with Image.open(p/'body.png') as body:
@@ -426,9 +470,11 @@ def prepare(root,rect=None,angle=0):
         preview(im,p/'original.jpg')
         write(p/'body-ocr.json',info)
         warning='' if len(info['rows'])>=2 else '正文文字很少，请先检查试卷是否放置正确。'
-        return publish(root,p,['original.jpg','preview.jpg','body.png','body-ocr.json'],
+        names=['original.jpg','preview.jpg','body.png','body-ocr.json']
+        linked=recrop_teacher(root,p,meta,info['sha256'],angle,names)
+        return publish(root,p,names,
             stage='prepared',angle=angle,rect=[v/d for v,d in zip(box,im.size*2)],
-            body=info['sha256'],ocr=len(info['rows']),shape=sz,teacher=None,warning=warning)
+            body=info['sha256'],ocr=len(info['rows']),shape=sz,teacher=linked,warning=warning)
 
 def scan(options,upload=None,progress=lambda s:None):
     scanner=_scanner_id(options.get('scanner')) if upload is None else None
@@ -495,6 +541,8 @@ def recognition_key(progress,key_channel):
 
 def check_original(root,page,version,sha):
     """Bind opt-in to the exact aligned crop, including on old attachments."""
+    if (page.get('teacher') or {}).get('pendingAlignment'):
+        raise ValueError(f'第 {page["part"]} 页原卷待重新对齐，请在「管理原卷」调整位置或移除关联。')
     if version is None and sha is None:
         return None
     teacher=page.get('teacher') or {}
@@ -508,8 +556,25 @@ def check_original(root,page,version,sha):
     return expected
 
 
+def recognition_cache(root,page):
+    import recognize
+    cache=root/'deepseek/prediction.json'
+    if cache.exists():
+        return cache
+    return recognize.recovery(root,page['body'],page['subject'])
+
+
+def check_retry(root,page,retry,local_only=False):
+    cache=recognition_cache(root,page)
+    if not cache:
+        if local_only:
+            raise ValueError('本机识别结果已变化，请重新核对。本次没有发送。')
+        ai_tasks.check(root,'recognize',ai_tasks.identity(page['body'],page['subject']),retry)
+    return cache
+
+
 def identify(ident,sha,progress=lambda s:None,*,key_channel=None,key_provider=None,
-             original_version=None,original_sha=None):
+             original_version=None,original_sha=None,retry=None,local_only=False):
     import recognize
     root=get_root(ident)
     page=read(root/'page.json')
@@ -525,9 +590,7 @@ def identify(ident,sha,progress=lambda s:None,*,key_channel=None,key_provider=No
             key=key_provider() if key_provider else recognition_key(progress,key_channel)
         return key
 
-    cache=root/'deepseek/prediction.json'
-    if not cache.exists():
-        cache=recognize.recovery(root,sha,page['subject'])
+    cache=check_retry(root,page,retry,local_only)
     try:
         if cache:
             progress('正在校验本页已有结果并恢复排版')
@@ -546,6 +609,7 @@ def identify(ident,sha,progress=lambda s:None,*,key_channel=None,key_provider=No
             ready=publish(root,stage,names,stage='ready',model=info['run']['model'],usage=info['run']['usage'],
                 elapsed=info['run']['elapsed'],total=len(qs),selected=sum(q['status']!='none' for q in qs),
                 uncertain=sum(q['status']=='uncertain' for q in qs))
+        ai_tasks.mark(root,'recognize',ai_tasks.identity(sha,page['subject']),'done',info['run'])
         if not approved or not ready['selected']:
             return ready
         try:
@@ -580,7 +644,7 @@ def attach_pdf(ident,number=1,half='full',rect=None,upload=None,rotation=0,*,ver
         check_teacher_version(page,version)
     # Reopening an existing manual crop and saving it unchanged must not
     # create a new source version or invalidate the per-question matches.
-    if (not upload and linked and type(number) is int and number==linked.get('number')
+    if (not upload and linked and not linked.get('pendingAlignment') and type(number) is int and number==linked.get('number')
             and type(rotation) is int and rotation==linked.get('rotation',0)
             and half==linked.get('half','full') and (rect is None or rect==linked.get('rect'))):
         return page
@@ -601,6 +665,8 @@ def attach_pdf(ident,number=1,half='full',rect=None,upload=None,rotation=0,*,ver
             raise ValueError('原卷文件已变化，请重新关联原卷。')
         count=teacher.render(source,number,p/'pdf.png',half,rotation)
         result=teacher.align(root/'body.png',p/'pdf.png',p/'aligned.png',rect)
+        if not upload and linked.get('pendingAlignment') and not rect and not result.get('reliable'):
+            raise ValueError('自动对齐不确定，原卷已保留。请点击「手动框选」选取与批改卷相同的正文。')
         if version is not None:
             check_teacher_version(read(root/'page.json'),version)
         result.update(count=count,number=number,half=half,rotation=rotation,version=secrets.token_hex(6),
@@ -640,7 +706,11 @@ def page_version(root):
     versions=[]
     for name in ('page.json','aligned.png','preview.jpg','body.png','body-ocr.json',
                  'deepseek/AI实卷校对.html','deepseek/review.json',
-                 'deepseek/response.json','deepseek/match-failure.json'):
+                 'deepseek/response.json','deepseek/match-failure.json', ai_tasks.FILE):
+        # Receipts only affect the actions offered for unrecognized scans.
+        # A match request must not invalidate the open editor's print layers.
+        if name==ai_tasks.FILE and (root/'deepseek/AI实卷校对.html').is_file():
+            continue
         try:
             info=(root/name).lstat()
         except FileNotFoundError:
@@ -659,6 +729,17 @@ def indexed_page(root,version):
         page=page_health.ready_summary(meta,root,compact=True)
     else:
         page=summary(meta)
+    if page['stage']=='prepared' and page.get('body'):
+        page=dict(page)
+        tasks=ai_tasks.summary(root)
+        if tasks:
+            page['aiTasks']=tasks
+        if recognition_cache(root,page):
+            page['recoverAI']=True
+        elif 'recognize' in tasks:
+            retry=ai_tasks.retry_id(root,'recognize',ai_tasks.identity(page['body'],page['subject']))
+            if retry:
+                page['retryAI']=retry
     blank=page.pop('blank',None)
     page['pageVersion']=version
     json.dumps(page,allow_nan=False)

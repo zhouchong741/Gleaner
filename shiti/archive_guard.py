@@ -15,6 +15,50 @@ LIMIT = 5
 FIELDS = ('pages','notes','corrections')
 
 
+def content_digest(value):
+    raw=json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def selection_keys(data):
+    """Include hidden pages. Logical paper deletion must not erase their contents."""
+    keys=set()
+    for pid,page in data.get('pages',{}).items():
+        for box in page.get('boxes',[]):
+            identity=box.get('studyId') or ['legacy',box['key'],box.get('id')]
+            keys.add(content_digest(['box',pid,identity]))
+        for sid,choices in page.get('printReviews',{}).items():
+            for source in choices:
+                keys.add(content_digest(['review',pid,sid,source]))
+    return sorted(keys)
+
+
+def receipt_matches(state):
+    return ('selectionDigest' not in state or
+            state['selectionDigest']==content_digest(selection_keys(state['data'])))
+
+
+def validate_removals(old,new,edits):
+    """A settings, draft or note save cannot remove accepted questions or reviews."""
+    if not isinstance(edits,list) or not all(isinstance(x,str) for x in edits):
+        raise ValueError('请重新核对本次编辑。')
+    allowed=set(edits)
+    for pid,before in old.get('pages',{}).items():
+        after=new['pages'][pid]
+        if before==after:
+            continue  # preserve quarantined pages verbatim
+        if 'boxes/'+pid not in allowed:
+            ids={b.get('studyId') for b in after.get('boxes',[])}
+            legacy={(b['key'],b.get('id')) for b in after.get('boxes',[])}
+            for b in before.get('boxes',[]):
+                if (b['studyId'] not in ids if b.get('studyId') else (b['key'],b.get('id')) not in legacy):
+                    raise ValueError('本次保存意外减少了已收录错题，请返回校对后重试。')
+        for sid,choices in before.get('printReviews',{}).items():
+            for source in choices.keys()-after.get('printReviews',{}).get(sid,{}).keys():
+                if f'review/{pid}/{sid}/{source}' not in allowed:
+                    raise ValueError('本次保存缺少已有核对记录，请保留编辑并检查题面。')
+
+
 def check(state):
     if (not isinstance(state,dict) or type(state.get('rev')) is not int or state['rev']<0
             or not isinstance(state.get('data'),dict)
@@ -88,7 +132,7 @@ def remember(path):
             return True
         raw=path.read_bytes()
         state=check(json.loads(raw))
-        if any(issues(state['data'])):
+        if any(issues(state['data'])) or not receipt_matches(state):
             return False
         folder=path.parent/HISTORY
         folder.mkdir(mode=0o700,exist_ok=True)
@@ -122,7 +166,7 @@ def snapshots(home):
                 continue
             state=check(json.loads(raw))
             data=state['data']
-            if any(issues(data)):
+            if any(issues(data)) or not receipt_matches(state):
                 continue
             hidden=paper_history.hidden_ids(state)
             count=sum(len(p.get('boxes',[])) for k,p in data.get('pages',{}).items() if k not in hidden)

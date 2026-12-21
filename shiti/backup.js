@@ -22,7 +22,7 @@ const backupUI=(()=>{
    <span class="tile purple">${icon('clock',24)}</span>
    <div class="backup-copy">
     <div class="row"><h3 id="backupTitle">备份与恢复</h3><span id="backupBadge" class="tag">正在读取</span></div>
-    <p id="backupLast"></p>
+    <p id="backupLast"></p><p id="backupCounts" hidden></p>
     <p>每个资料库仅保留最新一份。新备份通过校验后替换上一份。</p>
    </div>
    <div class="row backup-actions">
@@ -64,6 +64,9 @@ const backupUI=(()=>{
    text($('#backupBadge'),label)
    $('#backupBadge').className='tag '+color
    text($('#backupLast'),last?'最近备份　'+date(last.time)+' · '+size(last.size):'试卷和错题记录加密后备份')
+   const counts=last&&status.summary
+   $('#backupCounts').hidden=!counts
+   text($('#backupCounts'),counts?counts.papers+' 份试卷 · '+counts.pages+' 页 · '+counts.boxes+' 道错题 · '+counts.reviews+' 条核对记录 · '+counts.attachments+' 页原卷':'')
    $('#backupToggle').setAttribute('aria-checked',String(status?.enabled!==false))
    $('#backupToggle').disabled=$('#backupHistory').disabled=!canRun()
    $('#backupNow').disabled=pending!==''||(!readError&&!canRun())

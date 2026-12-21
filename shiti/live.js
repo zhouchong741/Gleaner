@@ -23,6 +23,7 @@ async function request(path,params,file){
 }
 let catalog=[],deletedPapers=[],current=null,rev=0,data,uid=0,busy=false,scanForm,scanPage
 let saving=null,dirty=false,saveTimer=null,pendingSave=null
+const editIntents=new Set()
 let pageIssues=[]
 const paperCount=()=>pageIndex().byGroup.size
 const pageName=p=>p.title+' · 第 '+p.part+' 页'
@@ -192,7 +193,8 @@ function showError(err){
  modal(retry?'暂时无法获取进度':'暂时无法完成',`<p>${esc(err.message||String(err))}</p>`,
   retry?btn('close','关闭')+btn('checkProgress','重新查看进度','','primary'):btn('close','知道了','','primary'),'small task-error')
 }
-function save(){
+function save(intent){
+ if(intent)editIntents.add(intent)
  dirty=true
  clearTimeout(saveTimer)
  saveTimer=setTimeout(()=>flush().catch(showError),140)
@@ -200,7 +202,11 @@ function save(){
 async function sendSave(){
  // Preserve the exact pre-edit snapshot across a lost response. A subsequent
  // keystroke must get its own revision after this one is acknowledged.
- const packet=pendingSave??={operationId:newStudyId(),rev,data:clone(data)}
+ if(!pendingSave){
+  pendingSave={operationId:newStudyId(),rev,data:clone(data),edits:[...editIntents]}
+  editIntents.clear()
+ }
+ const packet=pendingSave
  try{
   let result
   try{result=await request('save',packet)}
@@ -213,7 +219,13 @@ async function sendSave(){
   pendingSave=null
   if(JSON.stringify(packet.data)!==JSON.stringify(data))dirty=true
  }catch(e){
-  if(e.status)pendingSave=null
+  // A connection failure or an incomplete response does not tell us whether
+  // the atomic rename happened. Replay this packet before any newer edits.
+  if(e.status>=400&&e.status<500){
+   for(const intent of packet.edits)editIntents.add(intent)
+   pendingSave=null
+  }
+  else e.message='尚未确认保存结果。已保留本窗口的编辑，重试时会先核对上次保存。'
   dirty=true
   throw Object.assign(e,{saving:true})
  }
@@ -236,7 +248,7 @@ async function keepEdits(){
  try{
   const copy=await request('preserveEdits',{rev,data})
   await reloadLibrary()
-  pendingSave=null;dirty=false
+  pendingSave=null;dirty=false;editIntents.clear()
   quiz=study=null
   refreshPaperViews()
   go('home')
@@ -295,19 +307,21 @@ async function paperCommit(bs,partial=false){
  const p=current,st=state(p),frame=$('#editor')
  identifySelections(bs,draft(p))
  const accepted=partial?bs.filter(b=>b.ok):bs
- const before={boxes:st.boxes,draft:st.draft}
  busy=true
  frame.inert=true
  try{
   if(partial||st.draft!=null||JSON.stringify(accepted)!==JSON.stringify(st.boxes)){
    Object.assign(st,{boxes:clone(accepted),draft:partial?clone(bs):null})
    invalidateSelections()
-   save()
+   save('boxes/'+p.id)
   }
   await flush()
  }catch(e){
-  Object.assign(st,before)
-  invalidateSelections()
+  // Keep the intended commit in memory. Restoring the previous boxes here
+  // would turn them into a second edit after a lost receipt was recovered.
+  quiz=study=null
+  nav()
+  refreshProofActions()
   return showError(e)
  }finally{
   frame.inert=false
@@ -739,21 +753,35 @@ function resumePage(p){
 }
 // Bind the one approval to exactly the scans and originals shown on screen.
 function recognitionScope(pages){
- return pages.map(p=>!p.questions&&p.teacher?
-  {id:p.id,sha:p.body,originalVersion:p.teacher.version,originalSha:p.teacher.alignedSha}:{id:p.id,sha:p.body})
+ return pages.map(p=>({id:p.id,sha:p.body,
+  ...(!p.questions&&p.teacher?{originalVersion:p.teacher.version,originalSha:p.teacher.alignedSha}:{}),
+  ...(p.retryAI?{retry:p.retryAI}:{}),...(p.recoverAI?{recoverAI:true}:{})}))
+}
+function retryConsent(pages,id){
+ if(!pages.length)return ''
+ return `<div class="notice caution">第 ${pages.map(p=>p.part).join('、')} 页上次请求没有可用的本机结果，重新发送可能再次计费。</div>
+ <label class="agree"><input type="checkbox" id="${id}">我已了解，确认重新发送上述页面</label>`
+}
+function canStartAI(batch){
+ const agree=$(batch?'#batchAgree':'#agree')
+ return agree?.checked&&!agree.disabled&&$('#retryAIConsent')?.checked!==false
 }
 function recognitionConsent(pages,batch=false){
  const pending=examPending(pages),linked=pending.filter(p=>p.teacher)
- const message=linked.length?
+ if(linked.some(p=>p.teacher.pendingAlignment))return '<div class="notice caution">原卷已保留。请先在「管理原卷」重新对齐或移除本页关联，再识别正文。</div>'
+ const recover=pending.filter(p=>p.recoverAI),local=recover.length===pending.length
+ const note=recover.length?'第 '+recover.map(p=>p.part).join('、')+' 页可在本机恢复识别结果，无需重发扫描正文。':''
+ const message=local?(linked.length?'原题匹配仍会发送原版正文图、题面文字和选框位置，按用量计费。':''):linked.length?
   `DeepSeek 识别扫描正文后，自动逐题匹配${batch?'（已关联原版 '+linked.length+' 页）':''}。匹配按页另行调用，发送原版正文图、题面文字和选框位置。两步均按用量计费。`:
   '仅将扫描正文和学科发送给 DeepSeek，按用量计费。'
- const label=linked.length?'已核对扫描和原版正文，无个人信息，同意发送':'已检查正文完整，并排除姓名等个人信息'
- return `<div class="notice">${icon('info',16)}<span>${message}</span></div>
+ const label=local&&!linked.length?'确认使用本机结果恢复排版':linked.length?'已核对扫描和原版正文，无个人信息，同意发送':'已检查正文完整，并排除姓名等个人信息'
+ return `<div class="notice">${icon('info',16)}<span>${note+message}</span></div>
+ ${retryConsent(pending.filter(p=>p.retryAI),'retryAIConsent')}
  <label class="agree"><input type="checkbox" id="${batch?'batchAgree':'agree'}" data-scope="${esc(JSON.stringify(recognitionScope(pages)))}" ${pending.every(p=>p.body)?'':'disabled'}>${label}</label>`
 }
 function approvedScope(pages,batch=false){
  const consent=$(batch?'#batchAgree':'#agree')
- if(!consent?.checked||consent.disabled)return
+ if(!canStartAI(batch))return
  const scope=recognitionScope(pages)
  if(consent.dataset.scope!==JSON.stringify(scope)){
   consent.checked=false
@@ -761,6 +789,17 @@ function approvedScope(pages,batch=false){
   throw Error('正文或原版试卷已更改，请重新打开并核对。')
  }
  return scope
+}
+function taskRows(tasks){
+ if(tasks.error)return '<p class="helper">'+esc(tasks.error)+'</p>'
+ return [['recognize','扫描识别'],['match','原题匹配']].map(([kind,label])=>{
+  const item=tasks[kind]
+  if(!item)return ''
+  const state={unknown:'结果未确认',received:'已收到结果',done:'已完成'}[item.state]
+  const tokens=item.known?(item.known===item.count?'':'已知 ')+item.tokens+' tokens':'用量未知'
+  const seconds=item.timed?' · '+(item.timed===item.count?'':'已知 ')+item.elapsed+' 秒':''
+  return `<div class="settings-row">${label} · ${item.count} 次<strong>${state} · ${tokens+seconds}</strong></div>`
+ }).join('')
 }
 function comparisonRecord(p){
  const report=autoReport(p)
@@ -790,7 +829,7 @@ function scan(){
  const p=scanPage,form=scanForm,continued=!p&&form.group
  const pages=examPages(p||findPage(form.group))
  const canRead=p?.body
- const paired=canRead&&p.teacher
+ const paired=canRead&&p.teacher&&!p.teacher.pendingAlignment
  const step=p?1:0
  const stages=['扫描试卷','AI 识别','校对错题','打印练习卷']
  return `${p?`<div class="row page-switch scan-pages">${pageNavigation(p,pages)}</div>`:''}
@@ -812,7 +851,7 @@ function scan(){
  ${keyControls(true)}
  ${p.warning?`<div class="notice caution">${icon('info',16)}${esc(p.warning)}</div>`:''}
  ${recognitionConsent([p])}
- ${btn('recognize',paired?(pages.length>1?'仅识别并匹配本页':'识别错题并匹配原题'):pages.length>1?'只识别本页':'AI 识别错题','spark',pages.length>1?'soft wide':'primary wide tall','disabled id="startAI"')}
+ ${btn('recognize',p.recoverAI?(paired?'恢复本机结果并匹配原题':'恢复本机结果'):paired?(pages.length>1?'仅识别并匹配本页':'识别错题并匹配原题'):pages.length>1?'只识别本页':'AI 识别错题','spark',pages.length>1?'soft wide':'primary wide tall','disabled id="startAI"')}
  <div class="row scan-next">${btn('again:'+p.id,'续扫一页','plus','grow')}${pages.length>1?btn('exam:'+pages[0].id,'处理整卷 · '+pages.length+' 页','papers','primary grow'):''}</div>
  ${pages.length===1?'<p class="helper scan-tip">还有其他页？点击「续扫一页」，全部扫完后可一次处理整卷。</p>':''}`}
  </section><section class="panel scanner"><div class="splitrow"><h3>${p?(canRead?'将发送的正文':'整页预览 · 仅本机'):'扫描预览'}</h3>
@@ -928,7 +967,13 @@ async function perform(kind,params={},file=null,resume=null){
    try{await reloadLibrary()}catch{}
    if(unfinishedScans.some(s=>!s.trashed))error.message+=' 可在「试卷管理 → 未完成扫描」查看已保存的原图。'
   }
-  if(kind==='recognizeGroup'&&!error.checkProgress){
+  if(kind==='recognize'&&!error.checkProgress&&!dirty&&!saving){
+   const id=params.id||scanPage?.id
+   await reloadLibrary()
+   const page=findPage(id)
+   if(page&&!page.questions)resumePage(page)
+  }
+  if(kind==='recognizeGroup'&&!error.checkProgress&&!dirty&&!saving){
    await reloadLibrary()
    const pages=catalog.filter(p=>p.group===(params.group||resume?.group)).sort((a,b)=>a.part-b.part)
    openExam(examPending(pages)[0]||pages[0],{batch:true})
@@ -948,7 +993,7 @@ function cropDialog(pdf=false){
  const doc=pdf?pdfSession:null
  if(pdf&&!doc?.ready)return
  const p=pdf?doc.p:current
- const saved=pdf?(doc.rect??(differentSource(doc)?null:p.teacher.rect)):p.rect
+ const saved=pdf?(doc.rect??(differentSource(doc)||p.teacher.pendingAlignment?null:p.teacher.rect)):p.rect
  const full=[0,0,1,1]
  let rect=(saved||full).slice()
  const isFull=()=>rect.every((v,i)=>v===full[i])
@@ -1047,8 +1092,10 @@ async function handleLive(a,k){
   case 'original':case 'clean':current=findPage(k);showPaper(a);break
   case 'runInfo':{
    const p=findPage(k)
-   const usage=p.usage||{},recorded=examPages(p).filter(q=>q.questions)
+   const usage=p.usage||{},recorded=examPages(p).filter(q=>q.questions||q.aiTasks||q.recoverAI)
    modal('识别记录',`${pageSwitcher(p,recorded,'runInfo')}<h4>${esc(pageName(p))}</h4><p>${esc(p.source)} · ${p.date}</p>
+    <div id="taskReceipts" aria-live="polite"></div>
+    ${p.questions?`
     <div class="settings-row">本地 OCR<strong>Apple Vision · ${p.ocr} 个文字区域</strong></div>
     <div class="settings-row">正文大小<strong>${p.shape.join(' × ')} 像素</strong></div>
     <div class="settings-row">云端识别<strong>${esc(p.model)} · ${p.elapsed} 秒</strong></div>
@@ -1056,8 +1103,16 @@ async function handleLive(a,k){
     <div class="settings-row">初次识别<strong>${p.total} 个题目区域</strong></div>
     <div class="settings-row">本地复核<strong>预选 ${p.selected} 道，含 ${p.uncertain} 道存疑</strong></div>
     ${comparisonRecord(p)}
-    <p class="helper">预选结合云端结果、题目位置与红笔交叉笔画。最终收录以人工确认的清单为准。</p>`,btn('close','关闭')+btn('correct:'+k,'校对错题','pencil','primary'),'small')
+    <p class="helper">预选结合云端结果、题目位置与红笔交叉笔画。最终收录以人工确认的清单为准。</p>`:
+    '<p>'+(p.recoverAI?'已有本机结果，可继续恢复排版。':p.retryAI?'本次结果未确认，重发可能再次计费。':'请核对当前正文范围。')+'</p>'}`,btn('close','关闭')+btn('correct:'+k,p.questions?'校对错题':'检查正文','pencil','primary'),'small')
    revealPageNumber($('.dialog'))
+   const slot=$('#taskReceipts')
+   try{
+    const rows=taskRows(await request('aiTasks/'+p.id))
+    if(rows&&slot.isConnected)slot.innerHTML=rows+'<p class="helper">汇总自 1.15.4 起的请求。次数包含未确认请求，用量和耗时仅合计已收到的回执。</p>'
+   }catch{
+    if(slot.isConnected)slot.textContent='暂时无法读取请求用量，请稍后重试。'
+   }
    break
   }
   case 'removePaper':return askRemovePaper(k)
@@ -1080,7 +1135,7 @@ async function handleLive(a,k){
 }
 document.addEventListener('input',({target:t})=>{
  if(t.id==='paperName')scanForm.title=t.value
- if(t.id==='agree')$('#startAI').disabled=!t.checked
+ if(t.id==='agree'||t.id==='retryAIConsent'&&$('#startAI'))$('#startAI').disabled=!canStartAI(false)
 })
 document.addEventListener('change',({target:t})=>{
  if(t.id==='uploadImage'&&t.files[0])perform('import',scanForm,t.files[0]).catch(showError)

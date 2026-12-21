@@ -279,6 +279,9 @@ $('#finish').onclick=async ()=>{
     // The final page stays mounted. A later removal must still ask before clearing.
     hasSavedBoxes=boxes.length>0;
     if(!hasSavedBoxes)renderCards();
+  }else if(window.frameElement?.isConnected){
+    // The commit can still be awaiting a receipt in the parent.
+    hasSavedBoxes=parent.paperStart().hasSavedBoxes;
   }
 };
 $('#partial').onclick=()=>{if(!gesture)parent.paperCommit(copy(boxes),true)};
