@@ -220,7 +220,7 @@ def transfer(state, ticket, repo):
                 try:
                     repo.retain(snapshot['id'])
                 except Exception:
-                    result['warning'] = '备份已完成，旧备份清理未确认。可点「立即备份」重试。'
+                    result['warning'] = '备份已完成，旧备份清理未确认。可重新上传以重试。'
             except Exception as exc:
                 result['error'] = (str(exc)+' 未清理原备份。' if isinstance(exc,page_health.OriginalError) or str(exc) in (INVALID,ROLLBACK,CHANGED) else
                                    '备份未完成，请检查网络、远端空间和本机备份配置。')
@@ -308,8 +308,9 @@ class Backups:
         if not self.ready:
             return
         _safe_dir(self.state)
-        pref = self.state/'settings.json'
-        self.enabled = (_read(pref).get('enabled') is True) if pref.exists() else not self.library
+        # Legacy enabled flags predate explicit consent to automatic uploads.
+        pref = _read(self.state/'settings.json')
+        self.enabled = pref.get('enabled') is True and pref.get('confirmed') is True
         result = _read(self.state/'result.json')
         self.last = result.get('last')
         self.summary = result.get('summary')
@@ -443,13 +444,17 @@ class Backups:
             raise ValueError('备份参数无效。')
         if op == 'backupToggle' and type(params.get('enabled')) is bool:
             value = params['enabled']
-            _write(self.state/'settings.json', dict(enabled=value))
+            if value and params.get('confirmed') is not True:
+                raise ValueError('请先确认开启自动云端备份。')
+            _write(self.state/'settings.json', dict(enabled=value, confirmed=value))
             self.enabled = value
             if self.dirty and value:
                 self.next_at = self.clock()+DELAY
         elif self.phase != 'idle':
             raise RuntimeError('备份任务正在进行，请稍候。')
         elif op == 'backupNow':
+            if params.get('confirmed') is not True:
+                raise ValueError('请先确认上传到云端。')
             try:
                 self.upload(manual=True)
             except Exception:

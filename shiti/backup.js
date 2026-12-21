@@ -26,9 +26,9 @@ const backupUI=(()=>{
     <p>每个资料库仅保留最新一份。新备份通过校验后替换上一份。</p>
    </div>
    <div class="row backup-actions">
-    <button id="backupToggle" data-do="backupToggle" role="switch" aria-checked="true" disabled>自动备份<i></i></button>
+    <button id="backupToggle" data-do="backupToggle" role="switch" aria-checked="false" disabled>自动云端备份<i></i></button>
     ${btn('backupHistory','恢复备份','','','id="backupHistory" disabled')}
-    ${btn('backupNow','立即备份','','primary','id="backupNow" disabled')}
+    ${btn('backupNow','上传备份','','primary','id="backupNow" disabled')}
    </div>
    ${feedback()}
   </section>`
@@ -49,7 +49,8 @@ const backupUI=(()=>{
   if(actionError)return ['操作失败',actionError,'orange']
   if(phase!=='idle')return [phases[phase]||'处理中',message,'purple']
   if(error)return ['操作失败',error+(when?'　预计 '+when+' 重试。':''),'orange']
-  if(dirty)return ['待备份',when?'预计 '+when+' 自动备份。':enabled?'有新改动等待备份。':'自动备份已关闭，可立即手动备份。','purple']
+  if(dirty&&!enabled)return ['仅本地','当前改动只保存在本机，点击「上传备份」并确认后才会上传。']
+  if(dirty)return ['待备份',when?'预计 '+when+' 自动备份。':'有新改动等待备份。','purple']
   if(!last)return ['尚未备份',message]
   return ['已备份',message,'green']
  }
@@ -63,14 +64,14 @@ const backupUI=(()=>{
   if($('#backupPanel')){
    text($('#backupBadge'),label)
    $('#backupBadge').className='tag '+color
-   text($('#backupLast'),last?'最近备份　'+date(last.time)+' · '+size(last.size):'试卷和错题记录加密后备份')
+   text($('#backupLast'),last?'最近备份　'+date(last.time)+' · '+size(last.size):'上传前会加密试卷和错题记录')
    const counts=last&&status.summary
    $('#backupCounts').hidden=!counts
    text($('#backupCounts'),counts?counts.papers+' 份试卷 · '+counts.pages+' 页 · '+counts.boxes+' 道错题 · '+counts.reviews+' 条核对记录 · '+counts.attachments+' 页原卷':'')
-   $('#backupToggle').setAttribute('aria-checked',String(status?.enabled!==false))
+   $('#backupToggle').setAttribute('aria-checked',String(status?.enabled===true))
    $('#backupToggle').disabled=$('#backupHistory').disabled=!canRun()
    $('#backupNow').disabled=pending!==''||(!readError&&!canRun())
-   text($('#backupNow'),readError?'重新读取':status?.error||actionError?'重新备份':'立即备份')
+   text($('#backupNow'),readError?'重新读取':status?.error||actionError?'重新上传':'上传备份')
   }
   if($('.backup-confirm')){
    const button=$('.backup-confirm .primary')
@@ -135,6 +136,14 @@ const backupUI=(()=>{
    btn('backupBack','取消')+btn('backupRestore:'+item.id,'确认恢复','','primary'),'small backup-confirm')
   $('.backup-confirm [data-do="backupBack"]').focus()
  }
+ function confirmUpload(auto){
+  const action=auto?'backupEnable':'backupUpload'
+  const detail=auto?'当前未上传的改动和以后的修改会在最后一次更改 5 分钟后自动上传。退出时也会尝试上传，失败后会自动重试。':'本次会将当前资料库加密后上传到云端。'+(status.enabled?'':'本次上传不会开启自动备份。')
+  modal(auto?'开启自动云端备份？':'上传当前资料库？',
+   `<p>${detail}</p><p class="block">新备份通过校验后会替换此资料库在云端的上一份备份。</p>`,
+   btn('close','取消')+btn(action,auto?'确认开启':'确认上传','','primary'),'small backup-consent')
+  $('.backup-consent .modfoot [data-do="close"]').focus()
+ }
  async function action(name,id){
   if(busy||pending)return
   if(name==='backupBack')return history()
@@ -142,7 +151,20 @@ const backupUI=(()=>{
   if(!canRun())return
   let params={}
   switch(name){
-   case 'backupToggle':params.enabled=!status.enabled;break
+   case 'backupToggle':
+    if(!status.enabled)return confirmUpload(true)
+    params.enabled=false
+    break
+   case 'backupNow':return confirmUpload(false)
+   case 'backupEnable':case 'backupUpload':
+    if(!$('.backup-consent .primary[data-do="'+name+'"]'))return
+    closeDialog()
+    params.confirmed=true
+    if(name==='backupEnable'){
+     name='backupToggle'
+     params.enabled=true
+    }else name='backupNow'
+    break
    case 'backupHistory':case 'backupRefresh':name='backupHistory';if(!$('#backupList'))history();break
    case 'backupPick':{
     const item=versions().find(s=>s.id===id)
@@ -154,7 +176,7 @@ const backupUI=(()=>{
     params.id=id
     history()
     break
-   case 'backupSwitch':case 'backupNow':break
+   case 'backupSwitch':break
    default:return
   }
   sequence++

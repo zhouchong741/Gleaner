@@ -129,6 +129,7 @@ class BackupTests(unittest.TestCase):
             backup.fingerprint(self.data)
 
     def test_five_minutes_from_last_change_and_no_duplicate(self):
+        self.service.action('backupToggle', dict(enabled=True, confirmed=True))
         self.assertEqual(self.service.status()['nextAt'], (self.now + 300) * 1000)
         self.advance(299)
         self.log.write_bytes(b'new scan')
@@ -147,7 +148,37 @@ class BackupTests(unittest.TestCase):
         self.log.write_bytes(b'changed while closed')
         self.assertTrue(self.open().status()['dirty'])
 
+    def test_default_and_legacy_preferences_never_upload_without_consent(self):
+        for pref in (None, {'enabled': True}, {'enabled': True, 'confirmed': 1}):
+            if pref:
+                backup._write(self.service.state/'settings.json', pref)
+            self.service = self.open()
+            self.assertFalse(self.service.status()['enabled'])
+            self.service.changed()
+            self.advance(600)
+            self.service.tick(exiting=True)
+            self.assertFalse(self.jobs)
+        self.repo.backup.side_effect = OSError('offline')
+        self.service.action('backupNow', {'confirmed': True})
+        self.assertTrue(self.finish()['error'])
+        self.service = self.open()
+        self.advance(600)
+        self.service.tick(exiting=True)
+        self.assertEqual(len(self.jobs), 1)
+
+    def test_only_explicit_confirmation_allows_upload_or_opt_in(self):
+        for value in (False, 1, 'true', None):
+            with self.subTest(confirmed=value):
+                with self.assertRaises(ValueError):
+                    self.service.action('backupToggle', dict(enabled=True, confirmed=value))
+                with self.assertRaises(ValueError):
+                    self.service.action('backupNow', dict(confirmed=value))
+                self.assertFalse(self.service.status()['enabled'])
+                self.assertFalse(self.jobs)
+        self.assertFalse(self.open().status()['enabled'])
+
     def test_toggle_persists_manual_still_works(self):
+        self.service.action('backupToggle', dict(enabled=True, confirmed=True))
         self.service.action('backupToggle', dict(enabled=False))
         self.service = self.open()
         self.assertFalse(self.service.status()['enabled'])
@@ -155,13 +186,13 @@ class BackupTests(unittest.TestCase):
         self.advance(600)
         self.service.tick(exiting=True)
         self.assertFalse(self.jobs)
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         self.assertFalse(self.finish()['dirty'])
-        self.service.action('backupNow', {})  # explicit request even if unchanged
+        self.service.action('backupNow', {'confirmed': True})  # explicit request even if unchanged
         self.finish()
         self.log.write_bytes(b'edited')
         self.service.changed()
-        self.service.action('backupToggle', dict(enabled=True))
+        self.service.action('backupToggle', dict(enabled=True, confirmed=True))
         self.advance(299)
         self.assertEqual(len(self.jobs), 2)
         self.advance(1)
@@ -169,12 +200,13 @@ class BackupTests(unittest.TestCase):
         self.assertTrue(self.finish()['enabled'])
 
     def test_upload_is_private_copy_and_edits_stay_pending(self):
+        self.service.action('backupToggle', dict(enabled=True, confirmed=True))
         (self.data/'session.json').touch()
         (self.data/'tools').mkdir()
         (self.data/'tools'/'secret').touch()
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         with self.assertRaises(RuntimeError):
-            self.service.action('backupNow', {})
+            self.service.action('backupNow', {'confirmed': True})
         state, ticket, _ = self.jobs[0]
         copy = state/(backup.PREFIX + ticket)
         self.assertEqual({f.name for f in copy.iterdir()}, {'archive.json', 'papers', '废纸篓'})
@@ -190,8 +222,9 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.repo.backup.call_count, 2)
 
     def test_failed_upload_retries_and_retention_failure_only_warns(self):
+        self.service.action('backupToggle', dict(enabled=True, confirmed=True))
         self.repo.backup.side_effect = [OSError('PRIVATE'), SAVED]
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         state = self.finish()
         self.assertTrue(state['error'])
         self.assertNotIn('PRIVATE', state['error'])
@@ -209,10 +242,11 @@ class BackupTests(unittest.TestCase):
         self.assertNotIn('PRIVATE', state['message'])
 
     def test_failed_manual_upload_of_unchanged_data_survives_restart(self):
+        self.service.action('backupToggle', dict(enabled=True, confirmed=True))
         self.repo.backup.side_effect = [SAVED, OSError('offline'), SAVED]
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         self.finish()
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         self.assertTrue(self.finish()['error'])
         self.service = self.open()
         status = self.service.status()
@@ -225,6 +259,7 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(status['error'] or status['dirty'])
 
     def test_exit_flushes_once_and_newer_copy_supersedes_queued_child(self):
+        self.service.action('backupToggle', dict(enabled=True, confirmed=True))
         self.service.tick(exiting=True)
         self.service.tick(exiting=True)
         self.assertEqual(len(self.jobs), 1)
@@ -241,6 +276,7 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(self.open().status()['dirty'])
 
     def test_relaunch_detects_dead_child_and_retries(self):
+        self.service.action('backupToggle', dict(enabled=True, confirmed=True))
         self.service.tick(exiting=True)
         self.probe.side_effect = ProcessLookupError
         self.service = self.open()
@@ -260,7 +296,7 @@ class BackupTests(unittest.TestCase):
         self.primary.write_text(str(empty))
         self.service = self.open(empty, strict=False)
         self.assertFalse(self.service.status()['dirty'])
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         state, ticket, _ = self.jobs[0]
         archive = state/(backup.PREFIX + ticket)/'archive.json'
         self.assertEqual(json.loads(archive.read_text()), dict(rev=0, data={}))
@@ -291,7 +327,7 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(other.status()['enabled'])
         other.tick(exiting=True)
         self.assertFalse(self.jobs)
-        other.action('backupToggle', dict(enabled=True))
+        other.action('backupToggle', dict(enabled=True, confirmed=True))
         self.assertTrue(self.open(folder).status()['enabled'])
 
     def test_linked_and_incomplete_restores_never_published(self):
@@ -313,6 +349,7 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(self.log.read_bytes(), b'fixture')
 
     def test_linked_source_refused_and_retried_after_repair(self):
+        self.service.action('backupToggle', dict(enabled=True, confirmed=True))
         link = self.data/'废纸篓'/'link'
         link.symlink_to(self.home)
         self.advance(300)
@@ -335,7 +372,7 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(list(external.iterdir()))
 
     def test_damaged_pages_never_replace_last_good_copy(self):
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         self.finish()
         self.repo.reset_mock()
         page = self.log.parent
@@ -347,30 +384,30 @@ class BackupTests(unittest.TestCase):
                 if name=='original.png':
                     file.unlink()
                     with self.assertRaises(RuntimeError):
-                        self.service.action('backupNow', {})
+                        self.service.action('backupNow', {'confirmed': True})
                     Image.new('RGB',(60,80),'red').save(file)
                 else:
                     file.write_bytes(b'{')
-                self.service.action('backupNow', {})
+                self.service.action('backupNow', {'confirmed': True})
                 status = self.finish()
                 self.assertEqual(status['last'],SAVED)
                 self.assertTrue(status['error'] and status['dirty'])
                 self.repo.backup.assert_not_called()
                 self.repo.retain.assert_not_called()
                 file.write_bytes(original)
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         self.assertFalse(self.finish()['error'])
         self.repo.retain.assert_called_once()
 
     def test_archive_rollback_or_empty_replacement_keeps_previous_snapshot(self):
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         self.finish()
         self.repo.reset_mock()
         path = self.data/'archive.json'
         clean = json.loads(path.read_bytes())
         for state in (dict(clean,rev=0),dict(rev=2,data={})):
             path.write_text(json.dumps(state))
-            self.service.action('backupNow', {})
+            self.service.action('backupNow', {'confirmed': True})
             status = self.finish()
             self.assertEqual(status['last'],SAVED)
             self.assertTrue(status['dirty'] and status['error'])
@@ -412,14 +449,14 @@ class BackupTests(unittest.TestCase):
 
     def test_pdf_legacy_cache_and_damaged_snapshot(self):
         root = self.attach_pdf()
-        self.service.action('backupNow',{})
+        self.service.action('backupNow',{'confirmed': True})
         self.assertFalse(self.finish()['error'])
         self.repo.reset_mock()
         path = root/'teacher.pdf'
         path.write_bytes(path.read_bytes()[:128])
         with self.assertRaises(page_health.OriginalError):
             backup.fingerprint(self.data)
-        self.service.action('backupNow',{})
+        self.service.action('backupNow',{'confirmed': True})
         status = self.finish()
         self.assertIn('重新关联原卷',status['error'])
         self.assertEqual(status['last'],SAVED)
@@ -458,7 +495,7 @@ class BackupTests(unittest.TestCase):
             if approved:
                 state['selectionDigest'] = backup.archive_guard.content_digest(backup.archive_guard.selection_keys(data))
             path.write_text(json.dumps(state))
-            self.service.action('backupNow',{})
+            self.service.action('backupNow',{'confirmed': True})
             return self.finish()
         good = send(old,1)
         self.assertEqual(good['summary'],dict(papers=1,pages=1,boxes=1,reviews=1,attachments=0))
@@ -481,7 +518,7 @@ class BackupTests(unittest.TestCase):
     def test_older_backup_recovers_same_revision_anchor_from_history(self):
         path = self.data/'archive.json'
         self.assertTrue(backup.archive_guard.remember(path))
-        self.service.action('backupNow',{})
+        self.service.action('backupNow',{'confirmed': True})
         self.assertFalse(self.finish()['error'])
         state = self.service.state/'result.json'
         prior = json.loads(state.read_bytes())
@@ -491,7 +528,7 @@ class BackupTests(unittest.TestCase):
         changed = json.loads(path.read_bytes())
         changed['data']['pages'][PAGE]['boxes']=[dict(id='1',key=1,x=0,y=0,w=10,h=10)]
         path.write_text(json.dumps(changed))
-        self.service.action('backupNow',{})
+        self.service.action('backupNow',{'confirmed': True})
         self.assertIn(backup.CHANGED,self.finish()['error'])
         self.repo.retain.assert_called_once()
 
@@ -537,20 +574,20 @@ class BackupTests(unittest.TestCase):
             state['rev']+=1
             state['data']['notes']={PAGE+'/'+str(n):dict(note='保留原记录')}
             path.write_text(json.dumps(state))
-            self.service.action('backupNow',{})
+            self.service.action('backupNow',{'confirmed': True})
             self.assertEqual(bool(self.finish()['error']),bool(n))
         self.repo.backup.assert_called_once()
         self.repo.retain.assert_called_once()
 
     def test_skip_only_unchanged_validated_pages(self):
-        self.service.action('backupNow', {})
+        self.service.action('backupNow', {'confirmed': True})
         self.finish()
         with patch('page_health.ready_summary',side_effect=AssertionError):
-            self.service.action('backupNow', {})
+            self.service.action('backupNow', {'confirmed': True})
             self.assertFalse(self.finish()['error'])
 
     def test_bad_archive_records_never_replace_good_snapshot_even_with_cached_page(self):
-        self.service.action('backupNow',{})
+        self.service.action('backupNow',{'confirmed': True})
         self.assertFalse(self.finish()['error'])
         self.repo.reset_mock()
         path=self.data/'archive.json'
@@ -568,7 +605,7 @@ class BackupTests(unittest.TestCase):
                 path.write_text(json.dumps(dict(rev=2,data=data)))
                 with self.assertRaises(RuntimeError):
                     backup.fingerprint(self.data)
-                self.service.action('backupNow',{})
+                self.service.action('backupNow',{'confirmed': True})
                 self.assertTrue(self.finish()['error'])
                 self.repo.backup.assert_not_called()
                 self.repo.retain.assert_not_called()
@@ -580,5 +617,5 @@ class BackupTests(unittest.TestCase):
         self.service.tick(exiting=True)
         self.assertFalse(self.service.status()['configured'])
         with self.assertRaises(RuntimeError):
-            self.service.action('backupNow', {})
+            self.service.action('backupNow', {'confirmed': True})
         self.assertFalse(self.jobs)
