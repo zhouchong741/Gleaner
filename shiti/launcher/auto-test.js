@@ -29,14 +29,40 @@ try{
   delete p.questions
  }
  catalog=catalog.slice() // Reindex the synthetic stage changes.
+ const all=catalog
+ catalog=[scan]
+ resumePage(scan)
+ check($('#startAI').disabled&&!$('#agree').checked&&!$('[data-do^="confirmExam:"]')&&
+  $('#startAI').textContent.includes('识别错题并匹配原题'),'single sheet changed')
+ $('#agree').click()
+ $('#startAI').click()
+ check(submissions.length===1&&submissions[0].kind==='recognize'&&submissions.pop().params.id===scan.id,'single sheet job')
+ catalog=all
+ const savedQuestions=done.questions
+ delete done.questions
+ catalog=catalog.slice()
+ resumePage(missing)
+ check($('.scan-layout .primary').textContent.includes('整卷识别并匹配原题 · 4 页'),'originals on earlier pages')
+ done.questions=savedQuestions
+ catalog=catalog.slice()
+ const fromScan=(p,batch)=>{
+  resumePage(p)
+  const button=$(batch?'.scan-layout .primary[data-do^="confirmExam:"]':'.scan-layout [data-do^="confirmPage:"]')
+  check(button&&!button.disabled,'missing scan action')
+  button.click()
+ }
  const checkConsent=async (batch,p)=>{
   if(batch){
    openExam(p,{view:'扫描原卷'})
    check(!$('.exam-summary,.exam-work .more-trigger,.exam-work .output-scope'),'batch actions while viewing scans')
-   openExam(p,{batch:true})
-   $('.exam-work [data-do^="confirmExam:"]').click()
-  }else resumePage(p)
-  const scope=$(batch?'.exam-approval':'#view')
+  }
+  fromScan(p,batch)
+  const scope=$('.exam-approval')
+  if(batch){
+   check($('.scan-layout .primary').textContent.includes('继续识别整卷')&&
+    scope.textContent.includes('已识别的 1 页将跳过')&&!scope.querySelector('[data-do="proofScan:'+done.id+'"]'),
+    'completed page included in review')
+  }
   const agree=$(batch?'#batchAgree':'#agree'),submit=$(batch?'#runExam':'#startAI')
   const kind=batch?'recognizeGroup':'recognize'
   check(!agree.checked&&submit.disabled,'missing consent gate '+kind)
@@ -48,10 +74,9 @@ try{
    await Promise.all(pictures.map(img=>img.decode()))
    await shot(batch?'auto-group':'auto-single')
    scope.querySelector('[data-do="proofOriginal:'+p.id+'"]').click()
-   const zoom=$(batch?'.proof-zoom img':'.full-sheet img')
+   const zoom=$('.proof-zoom img')
    check(zoom?.getAttribute('src')===fileURL(p,'aligned.png'),'wrong original '+kind)
-   if(batch)$('[data-do="proofBack"]').click()
-   else closeDialog()
+   $('[data-do="proofBack"]').click()
   }
   // Bypassing a disabled button must still hit the handler's consent check.
   if(batch)await handleExam('runExam',p.id)
@@ -85,7 +110,7 @@ try{
  missing.retryAI='a'.repeat(32)
  for(const batch of [false,true]){
   if(batch){openExam(scan,{batch:true});confirmExam(scan.id)}
-  else resumePage(missing)
+  else fromScan(missing,false)
   const go=$(batch?'#runExam':'#startAI')
   $(batch?'#batchAgree':'#agree').click()
   check(go.disabled&&$('#retryAIConsent')&&!$('#retryAIConsent').checked,'unknown result without guard')
@@ -97,18 +122,20 @@ try{
   go.click()
   const {params}=submissions.pop()
   check((batch?params.pages.find(q=>q.id===missing.id):params).retry===missing.retryAI,'retry token')
-  if(batch)closeDialog()
+  closeDialog()
  }
  delete missing.retryAI
  missing.recoverAI=true
- resumePage(missing)
+ fromScan(missing,false)
  check($('#startAI').textContent.includes('恢复本机结果')&& !$('#retryAIConsent'),'missing local recovery')
  $('#agree').click()
  $('#startAI').click()
  check(submissions.pop().params.recoverAI,'local recovery must not silently send')
  scan.teacher.pendingAlignment=true
- resumePage(scan)
- check(!$('#agree')&&$('#startAI').disabled&&!$('.proof-image')&&$('.source-button').textContent.includes('待重新对齐'),'stale alignment')
+ fromScan(scan,true)
+ check(!$('#batchAgree')&&!$('#runExam')&&$('.dialog .source-button').textContent.includes('待重新对齐'),'stale group alignment')
+ fromScan(scan,false)
+ check(!$('#agree')&&!$('#startAI')&&!$('.proof-image')&&$('.dialog .source-button').textContent.includes('待重新对齐'),'stale alignment')
  pdfDialog(scan)
  check($('#sourcePreview').src.includes('pdf.png')&&!$('#sourcePreview').src.includes('aligned.png'),'stale original shown')
  closeDialog()

@@ -10,16 +10,39 @@ async function until(fn,label){
 }
 const originalFetch=window.fetch
 const reply=value=>new Response(JSON.stringify(value),{headers:{'Content-Type':'application/json'}})
+function exerciseGroup(){
+ const group={kind:'recognizeGroup'}
+ try{
+  progress('准备本机任务',{...group,part:5})
+  check($('#workTitle').textContent==='正在识别整卷','group before page reported')
+  // Page 4 was recognized separately, so two pages (1 and 4) are already saved.
+  const current={...group,part:2,total:4,completed:2}
+  progress('正在识别题目',{...current,stage:'recognize'})
+  check($('#workTitle').textContent==='正在识别第 2/4 页','actual group page after skip')
+  check($('#working .meter-info strong').textContent==='已完成 2 / 4 页'&&
+        $('#working .work-track').getAttribute('aria-valuenow')==='50','group saved progress')
+  progress('逐题匹配',{...current,stage:'compare'})
+  check($('#workTitle').textContent==='正在匹配第 2/4 页原题','group comparison stage')
+  progress('整卷识别已完成',{...current,status:'done',part:3,completed:4})
+  check($('#workTitle').textContent==='整卷识别已完成'&&
+        $('#working .work-track').getAttribute('aria-valuenow')==='100','group complete')
+ }finally{finishProgress()}
+}
 async function exercise(kind){
  const resume=kind==='matchPDF'
  const job=(resume?'b':'a').repeat(24),started=Date.now()-3000
  const page={id:'c'.repeat(20),sha:'d'.repeat(64)}
  const state={kind,job,started,status:'busy',message:'测试任务正在处理'}
- let submissions=0,reads=0,unexpected=0,finish=false
+ let submissions=0,reads=0,reloads=0,unexpected=0,finish=false
  window.fetch=async (url,options={})=>{
-  if(!resume&&url===apiRoot+'recognize'&&options.method==='POST'){
+  if(!resume&&url===apiRoot+kind&&options.method==='POST'){
    submissions++
    return reply({job})
+  }
+  // Failed recognition refreshes the library to find already saved pages.
+  if(!resume&&finish&&url===apiRoot+'library'&&options.method==='POST'){
+   reloads++
+   return reply({library:[],data:{},rev})
   }
   if(url===apiRoot+'job/'+job&&(options.method||'GET')==='GET'){
    reads++
@@ -55,10 +78,13 @@ async function exercise(kind){
  $('#layer .modfoot [data-do="close"]').click()
  check(!$('#layer .dialog')&&!busy,kind+' acknowledge')
  check(!unexpected&&submissions===(resume?0:1),kind+' duplicate or unexpected request')
+ check(reloads===(resume?0:1),kind+' library refresh')
 }
 try{
  check(!catalog.length&&!busy,'requires empty QA library')
+ exerciseGroup()
  await exercise('recognize')
+ await exercise('recognizeGroup')
  await exercise('matchPDF')
  desktopCommand('scan')
  check(route==='scan'&&$('#uploadImage'),'navigation after error')

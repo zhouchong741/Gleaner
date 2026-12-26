@@ -139,21 +139,34 @@ function examWorkspace(pages){
  return `<section class="exam-work">${header}
  <section class="panel exam-preview">${examSheet(selected,pages,left.length,checking)}${summary}</section></section>`
 }
-function confirmExam(id){
- const pages=examPages(findPage(id)),pending=examPending(pages)
- if(!inExam()||!pending.length||pending.some(p=>!p.body))return
+function canReviewExam(p){
+ return p&&(inExam()===p.group||(route==='scan'&&scanPage===p))
+}
+function confirmExam(id,pageOnly=false){
+ const page=findPage(id)
+ if(!canReviewExam(page)||(pageOnly&&route!=='scan'))return
+ const pages=pageOnly?[page]:examPages(page),pending=examPending(pages)
+ if(!pending.length)return
+ const missing=pending.find(p=>!p.body)
+ if(missing){
+  resumePage(missing)
+  return cropDialog()
+ }
  const stale=pending.find(p=>p.teacher?.pendingAlignment)
- if(stale)return modal('原卷待重新对齐',`<p>第 ${stale.part} 页的正文已变化。请先重新对齐或移除本页关联，再处理整卷。</p>`,sourceButton(stale),'small')
+ if(stale)return modal('原卷待重新对齐',`<p>第 ${stale.part} 页的正文已变化。请先重新对齐或移除本页关联，再开始识别。</p>`,sourceButton(stale),'small')
  const done=pages.length-pending.length,paired=pending.some(p=>p.teacher)
  const review=paired?`<div class="proof-grid">${pending.map(p=>`<section>
   <div class="splitrow"><strong>第 ${p.part} 页</strong>${p.teacher?(p.teacher.reliable?'':tag('核对对齐位置','orange')):tag('仅识别','purple')}</div>
   <div class="proof-pair">${proofImage(p,false)}${p.teacher?proofImage(p,true):'<small>未关联原版</small>'}</div>
- </section>`).join('')}</div><div class="proof-zoom" hidden></div>`:
- `<div class="batch-proof">${pending.map(p=>`<button data-do="proof:${p.id}" title="返回检查第 ${p.part} 页">${examThumb(p)}<span>第 ${p.part} 页</span></button>`).join('')}</div>`
- modal('确认整卷识别',`<h4>${esc(pages[0].title)}</h4><p>共 ${pages.length} 页，本次识别 <b>${pending.length} 页</b>。${done?'已识别的 '+done+' 页将跳过。':''}</p>
- ${review}${recognitionConsent(pages,true)}`,
- btn('close','返回检查')+btn('runExam:'+id,'开始识别 '+pending.length+' 页'+(paired?'并自动匹配':''),'spark','primary','id="runExam" disabled'),'exam-approval'+(paired?' paired-exam':''))
- for(const field of [$('#batchAgree'),$('#retryAIConsent')])if(field)field.onchange=()=>{$('#runExam').disabled=!canStartAI(true)}
+ </section>`).join('')}</div>`:
+  `<div class="batch-proof">${pending.map(p=>`<button data-do="proofScan:${p.id}" title="放大查看第 ${p.part} 页">${examThumb(p)}<span>第 ${p.part} 页</span></button>`).join('')}</div>`
+ const summary=pageOnly?`本次仅处理 <b>第 ${page.part} 页</b>，其他页保持不变。`:
+  `共 ${pages.length} 页，本次识别 <b>${pending.length} 页</b>。${done?'已识别的 '+done+' 页将跳过。':''}`
+ const submit=pageOnly?btn('recognize',pageRecognitionLabel(page),'spark','primary','id="startAI" disabled'):
+  btn('runExam:'+id,'开始识别 '+pending.length+' 页'+(paired?'并自动匹配':''),'spark','primary','id="runExam" disabled')
+ modal(pageOnly?'仅识别第 '+page.part+' 页':'确认整卷识别',
+  `<h4>${esc(page.title)}</h4><p>${summary}</p>${review}<div class="proof-zoom" hidden></div>${recognitionConsent(pages,!pageOnly)}`,
+  btn('close','返回检查')+submit,'exam-approval'+(paired?' paired-exam':''))
 }
 function examEditorBar(p){
  const pages=examPages(p)
@@ -175,14 +188,15 @@ function handleExam(action,id){
   case 'toggleExam':return toggleExam(p)
   case 'openPage':return openPaperPage(p)
   case 'viewScans':return openExam(p,{view:'扫描原卷'})
-  case 'exam':case 'proof':return openExam(p,{batch:true})
+  case 'exam':return openExam(p,{batch:true})
   case 'examPage':
    if(p&&inExam()===p.group&&focus.page!==id)return openExam(p,focus)
    break
   case 'examView':return openExam(findPage(focus.page),{view:id,batch:focus.batch})
   case 'confirmExam':return confirmExam(id)
+  case 'confirmPage':return confirmExam(id,true)
   case 'runExam':{
-   if(!p||inExam()!==p.group||!$('#batchAgree')?.checked||$('#runExam')?.dataset.do!=='runExam:'+p.id)return
+   if(!canReviewExam(p)||!$('#batchAgree')?.checked||$('#runExam')?.dataset.do!=='runExam:'+p.id)return
    const pages=approvedScope(examPages(p),true)
    if(pages)return perform('recognizeGroup',{group:p.group,pages})
    break
@@ -217,7 +231,7 @@ function handleExam(action,id){
 // Device percentages refer only to scanning. Other phases show the real
 // stage and elapsed time; there is no duration-based estimate.
 function progress(message,info={}){
- const scan=info.kind==='scan',cloudMatch=info.kind==='matchPDF',batch=info.kind==='recognizeGroup'||cloudMatch
+ const scan=info.kind==='scan',cloudMatch=info.kind==='matchPDF',group=info.kind==='recognizeGroup',batch=group||cloudMatch
  const importPage=info.kind==='import'
  const work=scan||importPage
  const stage=info.stage||(importPage?'save':'connect')
@@ -228,8 +242,20 @@ function progress(message,info={}){
  const value=stage==='scan'&&Number.isFinite(info.percent)?info.percent:null
  const total=info.total||0,done=info.completed||0
  const pdf=['linkPDF','pdf'].includes(info.kind)
- const heading=scan?'正在扫描第 '+part+' 页':importPage?'正在导入第 '+part+' 页':cloudMatch||stage==='compare'?'DeepSeek 正在匹配原题':batch?'正在识别整卷':info.kind==='recognize'?'正在识别错题':pdf?'正在对齐原版试卷':'正在处理试卷'
- const detail=batch&&total?'第 '+part+' 页 · 已完成 '+done+' / '+total+' 页':value!==null?'扫描 '+value+'%':work?(stage==='done'?'已完成':'第 '+(index+1)+' / '+steps.length+' 步'):'处理中'
+ let heading
+ if(group){
+  // A resumed job may already have finished later pages. Only part identifies the active page.
+  const page=part<=total?part+'/'+total:part
+  if(!total||!info.part)heading='正在识别整卷'
+  else if(done===total)heading='整卷识别已完成'
+  else heading=stage==='compare'?'正在匹配第 '+page+' 页原题':'正在识别第 '+page+' 页'
+ }else if(scan)heading='正在扫描第 '+part+' 页'
+ else if(importPage)heading='正在导入第 '+part+' 页'
+ else if(cloudMatch||stage==='compare')heading='DeepSeek 正在匹配原题'
+ else if(info.kind==='recognize')heading='正在识别错题'
+ else heading=pdf?'正在对齐原版试卷':'正在处理试卷'
+ const detail=batch&&total?(cloudMatch?'第 '+part+' 页 · ':'')+'已完成 '+done+' / '+total+' 页':
+  value!==null?'扫描 '+value+'%':work?(stage==='done'?'已完成':'第 '+(index+1)+' / '+steps.length+' 步'):'处理中'
  if(!$('#working')){
   document.body.insertAdjacentHTML('beforeend',`<dialog id="working" aria-modal="true" aria-labelledby="workTitle" aria-describedby="workHint"><section class="panel work">
   <div class="row work-top"><span class="tile purple">${icon(scan?'printer':batch||info.kind==='recognize'?'spark':'papers',24)}</span><div><h3 id="workTitle"></h3>

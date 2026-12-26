@@ -172,6 +172,23 @@ class WholePaper(unittest.TestCase):
         self.keys.assert_called_once_with(self.channel)
         self.assertEqual(self.predict.call_count,6)
 
+    def test_last_page_then_whole_paper_skips_both_saved_requests(self):
+        items = [self.approve(i) for i in range(4)]
+        self.predict.side_effect = self.cloud
+        self.single(items[-1])
+        self.assertEqual(self.predict.call_count, 2)
+        self.assertEqual(self.predict.call_args_list[0].args[0], self.pages[-1]/'body.png')
+        self.predict.reset_mock()
+        self.events.clear()
+        # The UI includes ready pages for membership checks, without new match approval.
+        self.params['pages'][0] = {k: items[-1][k] for k in ('id', 'sha')}
+        self.assertEqual(self.run_batch()['completed'], 4)
+        calls = self.predict.call_args_list
+        self.assertEqual([c.args[0] for c in calls[::2]], [p/'body.png' for p in self.pages[:3]])
+        self.assertEqual([c.kwargs['schema'] for c in calls[1::2]], [source_ai.SCHEMA]*3)
+        saved = [(e['part'], e['completed']) for e in self.events if e['message']=='本页识别结果已保存']
+        self.assertEqual(saved, [(1, 2), (2, 3), (3, 4)])
+
     def test_linked_original_alone_does_not_grant_cloud_consent(self):
         item=self.approve(0)
         self.assertNotIn('autoMatch',self.single(dict(id=item['id'],sha=item['sha'])))

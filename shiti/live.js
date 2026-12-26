@@ -825,6 +825,26 @@ function viewProof(p,original){
   zoom.scrollIntoView({block:'start'})
  }else modal(title,`<div class="full-sheet"><img src="${src}" alt="${title}"></div>`,btn('close','返回检查','','primary'),'large')
 }
+function pageRecognitionLabel(p){
+ const paired=p.teacher&&!p.teacher.pendingAlignment
+ if(p.recoverAI)return paired?'恢复本机结果并匹配原题':'恢复本机结果'
+ return paired?'识别错题并匹配原题':'AI 识别错题'
+}
+function scanActions(p,pages){
+ const more=btn('again:'+p.id,'续扫一页','plus','grow')
+ if(pages.length<2)return recognitionConsent([p])+
+  btn('recognize',pageRecognitionLabel(p),'spark','primary wide tall','disabled id="startAI"')+
+  `<div class="row scan-next">${more}</div>
+   <p class="helper scan-tip">还有其他页？点击「续扫一页」，全部扫完后可一次识别整卷。</p>`
+ const pending=examPending(pages),done=pages.length-pending.length
+ const missing=pending.find(q=>!q.body),paired=pending.some(q=>q.teacher)
+ const action=done?'继续识别整卷':paired?'整卷识别并匹配原题':'AI 识别整卷'
+ const hint=missing?'第 '+missing.part+' 页需要先裁切正文。':done?
+  '已识别 '+done+' 页，只处理剩余 '+pending.length+' 页。':'下一步核对各页正文，确认后逐页识别。'
+ return `<div class="notice">${icon('info',17)}<span>共 ${pages.length} 页，当前第 ${p.part} 页。<br>${hint}</span></div>
+  ${btn('confirmExam:'+p.id,missing?'裁切第 '+missing.part+' 页正文':action+' · '+pending.length+' 页',missing?'scan':'spark','primary wide tall block')}
+  <div class="row scan-next">${more}${btn('confirmPage:'+p.id,'仅识别本页','','grow',p.body?'':'disabled')}</div>`
+}
 function scan(){
  const p=scanPage,form=scanForm,continued=!p&&form.group
  const pages=examPages(p||findPage(form.group))
@@ -840,7 +860,7 @@ function scan(){
  ${!p?`<label class="control"><span>试卷名称</span><input id="paperName" value="${esc(form.title)}" maxlength="60" placeholder="留空按日期和学科命名" ${continued?'disabled':''}></label>
  ${continued?`<div class="continue-box">已扫描 ${pages.length} 页 · 接下来扫描第 ${(pages.at(-1)?.part||0)+1} 页${btn('exam:'+pages[0].id,'查看已扫页面','','link')}</div>`:`<div class="control"><span>学科</span>${tabs(['数学','语文','英语'],form.subject,'subject')}</div>
  <div class="control"><span>试卷规格</span>${tabs(['A4 单页','A3 对折'],form.size==='A4'?'A4 单页':'A3 对折','size')}</div>`}
- <div class="notice">${icon('info',17)}${form.size==='A4'?'将试卷正面朝下，对齐扫描玻璃板角标。':'按印刷页码依次扫每个 A4 面。双面 A3 通常扫 4 次，第 2 页起点「续扫一页」，最后点「处理整卷」。'}</div>
+ <div class="notice">${icon('info',17)}${form.size==='A4'?'将试卷正面朝下，对齐扫描玻璃板角标。':'按印刷页码依次扫每个 A4 面。双面 A3 通常扫 4 次，第 2 页起点「续扫一页」，扫完后点整卷识别按钮。'}</div>
  ${btn('startScan','开始扫描','scan','primary wide tall block')}
  <input type="file" id="uploadImage" hidden accept=".tiff,.tif,image/jpeg,image/png,image/webp">
  ${btn('import','导入已有扫描图片','folder','wide block')}`:`
@@ -850,11 +870,8 @@ function scan(){
  <div class="settings-row scan-source"><span>原版试卷 · 可选</span>${sourceButton(p)}</div>
  ${keyControls(true)}
  ${p.warning?`<div class="notice caution">${icon('info',16)}${esc(p.warning)}</div>`:''}
- ${recognitionConsent([p])}
- ${btn('recognize',p.recoverAI?(paired?'恢复本机结果并匹配原题':'恢复本机结果'):paired?(pages.length>1?'仅识别并匹配本页':'识别错题并匹配原题'):pages.length>1?'只识别本页':'AI 识别错题','spark',pages.length>1?'soft wide':'primary wide tall','disabled id="startAI"')}
- <div class="row scan-next">${btn('again:'+p.id,'续扫一页','plus','grow')}${pages.length>1?btn('exam:'+pages[0].id,'处理整卷 · '+pages.length+' 页','papers','primary grow'):''}</div>
- ${pages.length===1?'<p class="helper scan-tip">还有其他页？点击「续扫一页」，全部扫完后可一次处理整卷。</p>':''}`}
- </section><section class="panel scanner"><div class="splitrow"><h3>${p?(canRead?'将发送的正文':'整页预览 · 仅本机'):'扫描预览'}</h3>
+ ${scanActions(p,pages)}`}
+ </section><section class="panel scanner"><div class="splitrow"><h3>${p?(canRead?(pages.length>1?'第 '+p.part+' 页正文':'将发送的正文'):'整页预览 · 仅本机'):'扫描预览'}</h3>
  ${tag(paired?(p.teacher.reliable?'自动匹配原题':'请核对对齐位置'):p?(canRead?'正文已裁切':'需要手动裁切'):'等待扫描',p&&(!canRead||paired&&!p.teacher.reliable)?'orange':'purple')}</div>
  ${paired?`<div class="scan-board proof-pair">${proofImage(p,false)}${proofImage(p,true)}</div>
  <small>点击图片放大检查。请确认两份正文对应同一页，题目和配图完整。</small>`:`
@@ -1135,7 +1152,10 @@ async function handleLive(a,k){
 }
 document.addEventListener('input',({target:t})=>{
  if(t.id==='paperName')scanForm.title=t.value
- if(t.id==='agree'||t.id==='retryAIConsent'&&$('#startAI'))$('#startAI').disabled=!canStartAI(false)
+ if(['agree','batchAgree','retryAIConsent'].includes(t.id)){
+  const batch=!!$('#batchAgree'),submit=$(batch?'#runExam':'#startAI')
+  if(submit)submit.disabled=!canStartAI(batch)
+ }
 })
 document.addEventListener('change',({target:t})=>{
  if(t.id==='uploadImage'&&t.files[0])perform('import',scanForm,t.files[0]).catch(showError)

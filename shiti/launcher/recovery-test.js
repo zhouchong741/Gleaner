@@ -30,8 +30,8 @@ try{
  click('#confirmScan')
  await until(()=>!busy&&route==='scan'&&scanPage?.id===id,'recover')
  check(!unfinishedScans.length&&catalog.length===2&&scanPage.part===2,'part')
- check($('#startAI').disabled&&$('[data-do="adjust"]'),'manual review')
- click('[data-do="adjust"]')
+ check(!$('[data-do="recognize"]')&&$('[data-do^="confirmPage:"]').disabled&&$('[data-do="adjust"]'),'manual review')
+ click('.scan-layout .primary[data-do^="confirmExam:"]')
  await until(()=>$('.crop-surface img')?.naturalWidth>0,'crop loaded')
  closeDialog()
  return 'OK'
